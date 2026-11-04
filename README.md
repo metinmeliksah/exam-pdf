@@ -16,6 +16,26 @@
   <img src="https://img.shields.io/badge/License-MIT-lightgrey" alt="License" />
 </p>
 
+<p align="center">
+  <a href="https://github.com/metinmeliksah/exam-pdf/releases/latest/download/ExamPDF-Kurulum.dmg">
+    <img src="https://img.shields.io/badge/İndir-macOS%20Kurulum%20(.DMG)-2ea44f?style=for-the-badge&logo=apple&logoColor=white" alt="ExamPDF DMG İndir" />
+  </a>
+  <a href="https://github.com/metinmeliksah/exam-pdf/releases/latest/download/ExamPDF.zip">
+    <img src="https://img.shields.io/badge/İndir-Taşınabilir%20(.ZIP)-0969da?style=for-the-badge&logo=zip&logoColor=white" alt="ExamPDF ZIP İndir" />
+  </a>
+</p>
+
+---
+
+## 🚀 Kolay Kurulum (Önerilen)
+
+ExamPDF'i derlemeye gerek kalmadan doğrudan kullanmak için:
+
+1. [ExamPDF-Kurulum.dmg](https://github.com/metinmeliksah/exam-pdf/releases/latest/download/ExamPDF-Kurulum.dmg) dosyasını indirin.
+2. İndirdiğiniz `.dmg` kalıbına çift tıklayın.
+3. **ExamPDF** simgesini **Applications (Uygulamalar)** klasörüne sürükleyip bırakın.
+4. Çözmek istediğiniz herhangi bir PDF dosyasına sağ tıklayıp *Birlikte Aç > ExamPDF* seçeneğini seçin.
+
 ---
 
 ## 📌 Genel Bakış
