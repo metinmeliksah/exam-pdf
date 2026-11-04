@@ -1,0 +1,37 @@
+# macOS System Files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Local Test Files & Backups
+test.pdf
+test.pdf.bak
+*.bak
+
+# Binaries & Release Archives (Can be uploaded to GitHub Releases)
+*.dmg
+*.app/
+*.zip
+*.ipa
+
+# Stray files
+package-lock.json
+
+# Xcode & Build Artifacts
+build/
+build_release/
+DerivedData/
+*.hmap
+*.dSYM
+*.dSYM.zip
+*.moved-aside
+
+# Xcode User Specific State
+*.xcuserstate
+xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
