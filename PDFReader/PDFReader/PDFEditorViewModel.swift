@@ -1016,6 +1016,56 @@ final class PDFEditorViewModel: ObservableObject {
         }
     }
 
+    private func documentForDiskWrite(_ doc: PDFDocument, forceFlatten: Bool = false) -> PDFDocument {
+        if forceFlatten || AppSettings.shared.embedChangesIntoPDFEnabled {
+            return PDFPageFlattener.makeFlattenedExportDocument(from: doc)
+        }
+        return doc
+    }
+
+    /// Tüm çizim, fosforlu kalem ve metin değişikliklerini vektörel olarak doğrudan PDF'e işleyip üstüne kaydeder.
+    func flattenAndSaveNow() {
+        if let apv = pdfView as? AnnotatablePDFView {
+            apv.dismissActiveTextBox(commit: true)
+        }
+        guard let url = fileURL, let doc = pdfView?.document else { return }
+
+        saveTask?.cancel()
+        Task { @MainActor in
+            while isSaving {
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            isSaving = true
+            let walSnapshotSeq = WALManager.shared.currentSeq(for: url)
+            let expectedPages = doc.pageCount
+            let docToWrite = documentForDiskWrite(doc, forceFlatten: true)
+            let ok = await SafePDFWriter.shared.write(document: docToWrite, to: url)
+            isSaving = false
+
+            if ok {
+                diskPageCount = expectedPages
+                let newSig = FileSignature.capture(url: url, pageCount: expectedPages)
+                WALManager.shared.checkpoint(for: url, upToSeq: walSnapshotSeq, newFileSignature: newSig)
+                if !WALManager.shared.hasPendingEntries(for: url) {
+                    DeletedPageVault.shared.purgePendingUndoCleanup(for: url)
+                    refreshDeletedVaultEntries()
+                }
+                hasUnsavedChanges = false
+                RecentFileMetadataCache.invalidate(for: url.path)
+                savedRecentlyTask?.cancel()
+                savedRecently = true
+                savedRecentlyTask = Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run { self.savedRecently = false }
+                }
+                showQuickJumpToast("✅ Değişiklikler PDF'e işlendi ve üstüne kaydedildi")
+            } else {
+                showQuickJumpToast("⚠️ PDF'e işlenemedi; dosya yazma iznini kontrol edin")
+            }
+        }
+    }
+
     @MainActor
     private func save() async {
         guard let url = fileURL, let doc = pdfView?.document else { return }
@@ -1036,7 +1086,8 @@ final class PDFEditorViewModel: ObservableObject {
 
         let walSnapshotSeq = WALManager.shared.currentSeq(for: url)
         let expectedPages = doc.pageCount
-        let ok = await SafePDFWriter.shared.write(document: doc, to: url)
+        let docToWrite = documentForDiskWrite(doc)
+        let ok = await SafePDFWriter.shared.write(document: docToWrite, to: url)
         isSaving = false
         if ok {
             diskPageCount = expectedPages
@@ -1079,9 +1130,10 @@ final class PDFEditorViewModel: ObservableObject {
             return
         }
         let walSnapshotSeq = WALManager.shared.currentSeq(for: url)
+        let docToWrite = documentForDiskWrite(doc)
         hasUnsavedChanges = false
         AppState.shared.saveDocumentInBackground(
-            doc: doc,
+            doc: docToWrite,
             url: url,
             walSnapshotSeq: walSnapshotSeq,
             pageCount: doc.pageCount
@@ -1100,7 +1152,8 @@ final class PDFEditorViewModel: ObservableObject {
         }
         let walSnapshotSeq = WALManager.shared.currentSeq(for: url)
         let pageCountSnap = doc.pageCount
-        let ok = SafePDFWriter.shared.writeSync(document: doc, to: url)
+        let docToWrite = documentForDiskWrite(doc)
+        let ok = SafePDFWriter.shared.writeSync(document: docToWrite, to: url)
         if ok {
             diskPageCount = pageCountSnap
             let newSig = FileSignature.capture(url: url, pageCount: pageCountSnap)

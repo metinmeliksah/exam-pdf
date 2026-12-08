@@ -1113,3 +1113,139 @@ final class DeletedPageVault: @unchecked Sendable {
         queue.sync { }
     }
 }
+
+// MARK: - Evrensel Vektörel PDF İşleme (Flattening / Üstüne Kaydet)
+enum PDFPageFlattener {
+    private static let interactiveTypes: Set<String> = ["Link", "Widget", "Popup"]
+    private static let markupTypes: Set<String> = [
+        "Ink", "FreeText", "Highlight", "Underline", "StrikeOut",
+        "Line", "Square", "Circle", "Stamp", "Polygon", "PolyLine", "Text"
+    ]
+
+    static func isFlattenableMarkup(_ annotation: PDFAnnotation) -> Bool {
+        guard annotation.shouldDisplay else { return false }
+        if annotation is DrawingAnnotation || annotation is CustomTextAnnotation {
+            return true
+        }
+        let rawType = annotation.type ?? ""
+        let cleanType = rawType.hasPrefix("/") ? String(rawType.dropFirst()) : rawType
+        if interactiveTypes.contains(cleanType) {
+            return false
+        }
+        return markupTypes.contains(cleanType)
+    }
+
+    static func flattenPageVectorData(_ page: PDFPage) -> (data: Data, rotation: Int)? {
+        guard let cgPage = page.pageRef else { return nil }
+        var mediaBox = page.bounds(for: .mediaBox)
+        let cropBox = page.bounds(for: .cropBox)
+        let rotation = page.rotation
+
+        guard mediaBox.width > 0 && mediaBox.height > 0 else { return nil }
+
+        let data = NSMutableData()
+        guard let consumer = CGDataConsumer(data: data as CFMutableData),
+              let ctx = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+            return nil
+        }
+
+        var pageInfo: [CFString: Any] = [
+            kCGPDFContextMediaBox: Data(bytes: &mediaBox, count: MemoryLayout<CGRect>.size)
+        ]
+        var mutableCrop = cropBox
+        if cropBox != mediaBox && cropBox.width > 0 && cropBox.height > 0 {
+            pageInfo[kCGPDFContextCropBox] = Data(bytes: &mutableCrop, count: MemoryLayout<CGRect>.size)
+        }
+
+        ctx.beginPDFPage(pageInfo as CFDictionary)
+        ctx.saveGState()
+        ctx.drawPDFPage(cgPage)
+        ctx.restoreGState()
+
+        for ann in page.annotations where isFlattenableMarkup(ann) {
+            ctx.saveGState()
+            ann.draw(with: .mediaBox, in: ctx)
+            ctx.restoreGState()
+        }
+
+        ctx.endPDFPage()
+        ctx.closePDF()
+
+        return (data as Data, rotation)
+    }
+
+    /// Canlı belgedeki çizim/metin katmanını bozmadan, yalnızca üzerinde çizim veya metin bulunan sayfaları
+    /// vektörel olarak sayfa içeriğine gömen bağımsız bir PDFDocument kopyası üretir.
+    @MainActor
+    static func makeFlattenedExportDocument(from liveDocument: PDFDocument) -> PDFDocument {
+        let count = liveDocument.pageCount
+        guard count > 0 else { return liveDocument }
+
+        var dirtyIndices: [Int] = []
+        for idx in 0..<count {
+            if let page = liveDocument.page(at: idx),
+               page.annotations.contains(where: isFlattenableMarkup) {
+                dirtyIndices.append(idx)
+            }
+        }
+        guard !dirtyIndices.isEmpty else {
+            return liveDocument
+        }
+
+        var flattenedMap: [Int: (data: Data, rotation: Int)] = [:]
+        flattenedMap.reserveCapacity(dirtyIndices.count)
+        for idx in dirtyIndices {
+            autoreleasepool {
+                if let page = liveDocument.page(at: idx),
+                   let flat = flattenPageVectorData(page) {
+                    flattenedMap[idx] = flat
+                }
+            }
+        }
+
+        guard !flattenedMap.isEmpty,
+              let exportDoc = liveDocument.copy() as? PDFDocument else {
+            return liveDocument
+        }
+
+        var pageReplacements: [ObjectIdentifier: PDFPage] = [:]
+        for idx in dirtyIndices {
+            guard let (data, rotation) = flattenedMap[idx],
+                  idx < exportDoc.pageCount,
+                  let oldPage = exportDoc.page(at: idx),
+                  let flatDoc = PDFDocument(data: data),
+                  let flatPage = flatDoc.page(at: 0) else {
+                continue
+            }
+
+            flatPage.rotation = rotation
+            for ann in oldPage.annotations where !isFlattenableMarkup(ann) {
+                let preserved = (ann.copy() as? PDFAnnotation) ?? ann
+                flatPage.addAnnotation(preserved)
+            }
+
+            exportDoc.removePage(at: idx)
+            exportDoc.insert(flatPage, at: idx)
+            pageReplacements[ObjectIdentifier(oldPage)] = flatPage
+        }
+
+        if !pageReplacements.isEmpty, let rootOutline = exportDoc.outlineRoot {
+            rebindOutline(rootOutline, replacements: pageReplacements)
+        }
+
+        return exportDoc
+    }
+
+    private static func rebindOutline(_ item: PDFOutline, replacements: [ObjectIdentifier: PDFPage]) {
+        if let dest = item.destination,
+           let oldPage = dest.page,
+           let newPage = replacements[ObjectIdentifier(oldPage)] {
+            item.destination = PDFDestination(page: newPage, at: dest.point)
+        }
+        for i in 0..<item.numberOfChildren {
+            if let child = item.child(at: i) {
+                rebindOutline(child, replacements: replacements)
+            }
+        }
+    }
+}

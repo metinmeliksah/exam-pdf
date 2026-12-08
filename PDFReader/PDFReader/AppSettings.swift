@@ -371,6 +371,7 @@ final class AppSettings: ObservableObject {
         static let recentFiles           = "recentFiles"            // JSON encoded [RecentFileItem]
         static let displayMode           = "appDisplayMode"         // Int
         static let autoSaveEnabled       = "autoSaveEnabled"        // Bool
+        static let embedChangesIntoPDFEnabled = "embedChangesIntoPDFEnabled" // Bool
         static let pageVaultQuotaMB      = "pageVaultQuotaMB"       // Int (MB)
         static let eraserRadius          = "appEraserRadius"        // Double
         static let pinnedPages           = "PDFReader_PinnedPages"  // [String: Int] (canonical path -> 0-based page index)
@@ -406,6 +407,13 @@ final class AppSettings: ObservableObject {
     @Published var autoSaveEnabled: Bool {
         didSet {
             defaults.set(autoSaveEnabled, forKey: Keys.autoSaveEnabled)
+        }
+    }
+
+    // MARK: - 3a. Değişiklikleri PDF İçine Vektörel Olarak İşleme (Evrensel Uyumluluk)
+    @Published var embedChangesIntoPDFEnabled: Bool {
+        didSet {
+            defaults.set(embedChangesIntoPDFEnabled, forKey: Keys.embedChangesIntoPDFEnabled)
         }
     }
 
@@ -581,6 +589,12 @@ final class AppSettings: ObservableObject {
             self.autoSaveEnabled = true
         } else {
             self.autoSaveEnabled = defaults.bool(forKey: Keys.autoSaveEnabled)
+        }
+
+        if defaults.object(forKey: Keys.embedChangesIntoPDFEnabled) == nil {
+            self.embedChangesIntoPDFEnabled = true
+        } else {
+            self.embedChangesIntoPDFEnabled = defaults.bool(forKey: Keys.embedChangesIntoPDFEnabled)
         }
 
         let savedQuota = defaults.integer(forKey: Keys.pageVaultQuotaMB)

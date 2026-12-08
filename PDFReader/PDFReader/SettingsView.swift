@@ -394,15 +394,30 @@ struct SettingsView: View {
                 SettingsSectionHeader(title: "Kaydetme Davranışı")
 
                 SettingsCard {
-                    SettingsRow(
-                        title: "Çizimleri Otomatik Kaydet",
-                        subtitle: "Kalem veya silgi ile yapılan değişiklikler arka planda orijinal PDF dosyasına anında ve kesintisiz kaydedilir.",
-                        icon: "square.and.arrow.down.fill",
-                        iconColor: .orange
-                    ) {
-                        Toggle("", isOn: $settings.autoSaveEnabled)
-                            .toggleStyle(.switch)
-                            .labelsHidden()
+                    VStack(spacing: 12) {
+                        SettingsRow(
+                            title: "Çizimleri Otomatik Kaydet",
+                            subtitle: "Kalem veya silgi ile yapılan değişiklikler arka planda orijinal PDF dosyasına anında ve kesintisiz kaydedilir.",
+                            icon: "square.and.arrow.down.fill",
+                            iconColor: .orange
+                        ) {
+                            Toggle("", isOn: $settings.autoSaveEnabled)
+                                .toggleStyle(.switch)
+                                .labelsHidden()
+                        }
+
+                        Divider()
+
+                        SettingsRow(
+                            title: "Değişiklikleri PDF'e İşleyerek Kaydet (Evrensel Uyumluluk)",
+                            subtitle: "Çizimler, fosforlu işaretlemeler ve metinler doğrudan PDF sayfa katmanına vektörel olarak işlenir ve dosyanın üstüne kaydedilir; Önizleme, Chrome, Adobe, WhatsApp ve mobil uygulamalarda birebir görünür.",
+                            icon: "checkmark.seal.fill",
+                            iconColor: .green
+                        ) {
+                            Toggle("", isOn: $settings.embedChangesIntoPDFEnabled)
+                                .toggleStyle(.switch)
+                                .labelsHidden()
+                        }
                     }
                 }
             }
@@ -1191,6 +1206,8 @@ struct SettingsView: View {
                         Divider()
                         shortcutRow(label: "Değişiklikleri Manuel Kaydet", keys: ["⌘", "S"])
                         Divider()
+                        shortcutRow(label: "Değişiklikleri PDF'e İşle (Üstüne Kaydet)", keys: ["⌘", "⇧", "S"])
+                        Divider()
                         shortcutRow(label: "Ayarlar Penceresini Aç", keys: ["⌘", ","])
                     }
                 }
@@ -1267,7 +1284,7 @@ struct SettingsView: View {
                     Text("ExamPDF")
                         .font(.system(size: 16, weight: .bold))
 
-                    let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
+                    let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.1"
                     Text("Sürüm \(appVersion) (macOS Native)")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)

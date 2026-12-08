@@ -78,6 +78,12 @@ struct ExamPDFApp: App {
                 .keyboardShortcut("s", modifiers: .command)
                 .disabled(appState.currentURL == nil)
 
+                Button("Değişiklikleri PDF'e İşle (Üstüne Kaydet)") {
+                    AppState.shared.flattenAndSaveCurrentDocument()
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(appState.currentURL == nil)
+
                 Button("Yeniden Adlandır…") {
                     AppState.shared.showRenameCurrentDocument = true
                 }

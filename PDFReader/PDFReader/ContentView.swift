@@ -261,6 +261,9 @@ struct ContentView: View {
             AppState.shared.saveCurrentSyncHandler = { [weak viewModel] in
                 viewModel?.flushSaveSync()
             }
+            AppState.shared.flattenAndSaveHandler = { [weak viewModel] in
+                viewModel?.flattenAndSaveNow()
+            }
             AppState.shared.printCurrentHandler = { [weak viewModel] range in
                 viewModel?.printDocument(pageRange: range)
             }
@@ -286,6 +289,7 @@ struct ContentView: View {
             viewModel.flushSaveOnExit()
             AppState.shared.saveCurrentHandler = nil
             AppState.shared.saveCurrentSyncHandler = nil
+            AppState.shared.flattenAndSaveHandler = nil
             AppState.shared.printCurrentHandler = nil
             AppState.shared.printCurrentPageHandler = nil
             AppState.shared.toggleQuickJumpHandler = nil
@@ -777,6 +781,15 @@ struct ContentView: View {
                 }
                 .buttonStyle(TBStyle(active: false))
                 .help("Yazdır (⌘P)")
+
+                Button {
+                    viewModel.flattenAndSaveNow()
+                } label: {
+                    Image(systemName: "square.and.arrow.down.on.square")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .buttonStyle(TBStyle(active: false))
+                .help("Değişiklikleri PDF'e İşle ve Üstüne Kaydet (⌘⇧S)")
             }
 
             divider

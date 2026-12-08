@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Platform-macOS%2013.0%2B-blue?logo=apple" alt="macOS" />
   <img src="https://img.shields.io/badge/Architecture-Universal%20(Apple%20Silicon%20%26%20Intel)-brightgreen" alt="Universal" />
   <img src="https://img.shields.io/badge/Swift-5.0%2B-orange?logo=swift" alt="Swift" />
-  <img src="https://img.shields.io/badge/Version-1.2.0-purple" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-1.2.1-purple" alt="Version" />
   <img src="https://img.shields.io/badge/License-MIT-lightgrey" alt="License" />
 </p>
 
@@ -75,7 +75,8 @@ Standart PDF okuyucularda cevap anahtarına bakmak için yüzlerce sayfa ileri-g
 - PDF içindeki mevcut metinleri orijinal yazı tipi ve rengiyle yerinde düzenleyebilme.
 - İstenilen noktaya tıklayarak yeni metin kutuları ve açıklamalar ekleyebilme.
 
-### 🛡️ 7. Atomik Güvenli Kayıt, Çökme Koruması (WAL) & Silinen Sayfa Kasası
+### 🛡️ 7. Evrensel Vektörel PDF İşleme, Atomik Kayıt & Çökme Koruması (WAL)
+- **Başka Uygulamalarda Birebir Görünür:** Çizimler, fosforlu işaretlemeler (Multiply karışım), yeni metinler ve kapatıcı düzenlemeler doğrudan PDF sayfa katmanına vektörel olarak işlenip dosyanın üstüne kaydedilir (varsayılan açık veya tek tıkla **`⇧⌘S`**). Önizleme, Chrome, Adobe, WhatsApp ve mobil okuyucularda ek bir işlem gerekmeden aynen görünür; aktif oturumda silgi ve `⌘Z` ile düzenleme esnekliği korunur.
 - **Yedek Dosyası Kirliliği Yok (`.pdf.bak` Kaldırıldı):** Klasörünüzde ikinci bir tam PDF kopyası oluşturulmaz; disk alanınız gereksiz yere iki katına çıkmaz.
 - **Güçlendirilmiş Atomik Yazım:** Tüm kayıtlar önce geçici dosyaya yazılıp `F_FULLFSYNC` ile diske indirilir, `%PDF-` / `%%EOF` ve zorunlu PDFKit sayfa bütünlüğü doğrulandıktan sonra atomik olarak değiştirilir.
 - **İşlem Günlüğü (Write-Ahead Log - WAL):** Her çizim, metin ve sayfa düzenlemesi anında kilobaytlık işlem günlüğüne yazılır; beklenmedik kapanış veya elektrik kesintisinde kaydedilmemiş işlemler bir sonraki açılışta otomatik kurtarılır.
@@ -100,6 +101,7 @@ Standart PDF okuyucularda cevap anahtarına bakmak için yüzlerce sayfa ileri-g
 | :--- | :--- |
 | **`⌘ O`** | Yeni PDF Belgesi Aç |
 | **`⌘ S`** | Değişiklikleri Kaydet |
+| **`⇧ ⌘ S`** | Değişiklikleri PDF'e İşle (Üstüne Kaydet) |
 | **`⌘ W`** | Açık Belgeyi Kapat |
 | **`⇧ ⌘ R`** | Belgeyi Yeniden Adlandır |
 | **`⌘ J`** | Cevap Anahtarına Git / Soru Sayfasına Geri Dön |

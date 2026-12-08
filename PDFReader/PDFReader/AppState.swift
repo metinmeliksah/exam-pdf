@@ -70,6 +70,7 @@ final class AppState: ObservableObject {
 
     var saveCurrentHandler: (() -> Void)?
     var saveCurrentSyncHandler: (() -> Void)?
+    var flattenAndSaveHandler: (() -> Void)?
     var printCurrentHandler: ((ClosedRange<Int>?) -> Void)?
     var printCurrentPageHandler: (() -> Void)?
     var toggleQuickJumpHandler: (() -> Void)?
@@ -80,6 +81,10 @@ final class AppState: ObservableObject {
         } else {
             saveCurrentHandler?()
         }
+    }
+
+    func flattenAndSaveCurrentDocument() {
+        flattenAndSaveHandler?()
     }
 
     func printCurrentDocument(pageRange: ClosedRange<Int>? = nil) {
