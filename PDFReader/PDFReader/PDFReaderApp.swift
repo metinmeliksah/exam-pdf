@@ -40,6 +40,29 @@ struct ExamPDFApp: App {
                         }
                     }
                 }
+
+                Menu("Favoriler") {
+                    if appState.favoriteURLs.isEmpty {
+                        Text("Favori Dosya Yok").disabled(true)
+                    } else {
+                        ForEach(appState.favoriteURLs, id: \.path) { url in
+                            Button(url.lastPathComponent) {
+                                AppState.shared.openURL(url)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button(
+                        appState.currentURL.map { appState.isFavorite($0) } == true
+                            ? "Mevcut Belgeyi Favorilerden Kaldır"
+                            : "Mevcut Belgeyi Favorilere Ekle"
+                    ) {
+                        if let url = appState.currentURL {
+                            AppState.shared.toggleFavoriteURL(url)
+                        }
+                    }
+                    .disabled(appState.currentURL == nil)
+                }
                 
                 Button("Belgeyi Kapat") {
                     AppState.shared.closeDocument()

@@ -659,7 +659,10 @@ final class AppSettings: ObservableObject {
     func saveLastPage(_ pageIndex: Int, for url: URL, pageCount: Int? = nil) {
         let path = url.standardizedFileURL.path
         var dict = defaults.dictionary(forKey: Keys.savedPagePositions) as? [String: Int] ?? [:]
-        if dict[path] == pageIndex && recentFiles.first?.path == path && recentFiles.first?.lastPageIndex == pageIndex {
+        if dict[path] == pageIndex &&
+           recentFiles.first?.path == path &&
+           recentFiles.first?.lastPageIndex == pageIndex &&
+           (pageCount == nil || recentFiles.first?.pageCount == pageCount) {
             return
         }
         dict[path] = pageIndex

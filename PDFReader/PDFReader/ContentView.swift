@@ -1,6 +1,7 @@
 import SwiftUI
 import PDFKit
 import AppKit
+import UniformTypeIdentifiers
 
 // MARK: - Tool Enum
 enum DrawingTool: String, CaseIterable {
@@ -53,6 +54,7 @@ struct ContentView: View {
     let fileURL: URL
 
     @StateObject private var viewModel = PDFEditorViewModel()
+    @ObservedObject private var appState = AppState.shared
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var stylusManager = StylusManager.shared
     @State private var selectedTool: DrawingTool = .none
@@ -779,6 +781,24 @@ struct ContentView: View {
 
             divider
 
+            // Favorilere Ekle / Kaldır
+            Button {
+                appState.toggleFavoriteURL(fileURL)
+                viewModel.showQuickJumpToast(
+                    appState.isFavorite(fileURL)
+                        ? "⭐️ Favorilere eklendi"
+                        : "Favorilerden kaldırıldı"
+                )
+            } label: {
+                Image(systemName: appState.isFavorite(fileURL) ? "star.fill" : "star")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(appState.isFavorite(fileURL) ? Color.orange : Color.primary)
+            }
+            .buttonStyle(TBStyle(active: false))
+            .help(appState.isFavorite(fileURL) ? "Favorilerden Kaldır" : "Favorilere Ekle")
+
+            divider
+
             // Yeniden Adlandır & Ayarlar
             HStack(spacing: 2) {
                 Button {
@@ -1086,18 +1106,18 @@ final class PDFThumbnailCache {
         cache.totalCostLimit = 25 * 1024 * 1024
     }
 
-    private func cacheKey(url: URL?, pageIndex: Int) -> String {
+    private func cacheKey(url: URL?, pageIndex: Int, revision: Int = 0) -> String {
         let path = url?.standardizedFileURL.path ?? "unnamed"
-        return "\(path)_\(pageIndex)"
+        return "\(path)_\(revision)_\(pageIndex)"
     }
 
-    func get(url: URL?, pageIndex: Int) -> NSImage? {
-        let key = cacheKey(url: url, pageIndex: pageIndex)
+    func get(url: URL?, pageIndex: Int, revision: Int = 0) -> NSImage? {
+        let key = cacheKey(url: url, pageIndex: pageIndex, revision: revision)
         return cache.object(forKey: key as NSString)
     }
 
-    func set(url: URL?, pageIndex: Int, image: NSImage) {
-        let key = cacheKey(url: url, pageIndex: pageIndex)
+    func set(url: URL?, pageIndex: Int, revision: Int = 0, image: NSImage) {
+        let key = cacheKey(url: url, pageIndex: pageIndex, revision: revision)
         let cost = max(Int(image.size.width * image.size.height * 4), 1024)
         cache.setObject(image, forKey: key as NSString, cost: cost)
         lock.lock()
@@ -1139,106 +1159,282 @@ final class PDFThumbnailCache {
     }
 }
 
+// MARK: - Page Drop Edge
+enum PageDropHighlightEdge {
+    case none
+    case top
+    case bottom
+}
+
 // MARK: - Page Thumbnail Card (On-Demand & RAM-Optimized)
 struct PageThumbnailCard: View {
     weak var document: PDFDocument?
     let pageIndex: Int
+    let revision: Int
     let documentURL: URL?
     let isSelected: Bool
+    let isSelectionMode: Bool
+    let isMarkedForDeletion: Bool
+    let canDelete: Bool
+    let isBeingDragged: Bool
+    let dropHighlightEdge: PageDropHighlightEdge
     let onClick: () -> Void
+    let onRequestDelete: () -> Void
 
     @State private var thumbnailImage: NSImage?
     @State private var isHovered = false
-    @State private var currentTask: Task<Void, Never>? = nil
+
+    private var strokeColor: Color {
+        if isSelectionMode && isMarkedForDeletion {
+            return Color.red
+        }
+        if isSelected {
+            return Color.accentColor
+        }
+        return isHovered ? Color.primary.opacity(0.32) : Color.primary.opacity(0.12)
+    }
+
+    private var strokeWidth: CGFloat {
+        if (isSelectionMode && isMarkedForDeletion) || isSelected {
+            return 2.5
+        }
+        return 1
+    }
 
     var body: some View {
-        Button(action: onClick) {
-            VStack(spacing: 6) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(Color.primary.opacity(0.04))
-                        .frame(width: 140, height: 180)
+        ZStack(alignment: .topTrailing) {
+            Button(action: onClick) {
+                VStack(spacing: 6) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Color.primary.opacity(0.04))
+                            .frame(width: 140, height: 180)
 
-                    if let img = thumbnailImage {
-                        Image(nsImage: img)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: 136, maxHeight: 176)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                            .shadow(color: .black.opacity(isSelected ? 0.35 : 0.16), radius: isSelected ? 5 : 2, y: 1.5)
-                    } else {
-                        ProgressView()
-                            .scaleEffect(0.65)
-                    }
-                }
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(
-                            isSelected ? Color.accentColor : (isHovered ? Color.primary.opacity(0.32) : Color.primary.opacity(0.12)),
-                            lineWidth: isSelected ? 2.5 : 1
-                        )
-                )
-                .scaleEffect(isHovered ? 1.02 : 1.0)
-                .animation(.spring(response: 0.22, dampingFraction: 0.7), value: isHovered)
+                        if let img = thumbnailImage {
+                            Image(nsImage: img)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: 136, maxHeight: 176)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                .shadow(color: .black.opacity(isSelected ? 0.35 : 0.16), radius: isSelected ? 5 : 2, y: 1.5)
+                        } else {
+                            ProgressView()
+                                .scaleEffect(0.65)
+                        }
 
-                HStack(spacing: 4) {
-                    if isSelected {
-                        Circle()
-                            .fill(Color.accentColor)
-                            .frame(width: 5, height: 5)
+                        if isSelectionMode && isMarkedForDeletion {
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(Color.red.opacity(0.12))
+                                .frame(width: 140, height: 180)
+                        }
                     }
-                    Text("\(pageIndex + 1)")
-                        .font(.system(size: 11, weight: isSelected ? .bold : .medium, design: .rounded))
-                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                        .monospacedDigit()
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(strokeColor, lineWidth: strokeWidth)
+                    )
+                    .scaleEffect(isHovered && !isBeingDragged ? 1.02 : 1.0)
+                    .animation(.spring(response: 0.22, dampingFraction: 0.7), value: isHovered)
+
+                    HStack(spacing: 4) {
+                        if isSelected {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 5, height: 5)
+                        }
+                        Text("\(pageIndex + 1)")
+                            .font(.system(size: 11, weight: isSelected ? .bold : .medium, design: .rounded))
+                            .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                            .monospacedDigit()
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule()
+                            .fill(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
+                    )
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .background(
-                    Capsule()
-                        .fill(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
-                )
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+
+            // Üst-sağ aksiyon katmanı (iç içe Button oluşturmamak için kardeş görünüm)
+            if isSelectionMode {
+                Image(systemName: isMarkedForDeletion ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(isMarkedForDeletion ? Color.red : Color.secondary.opacity(0.85))
+                    .background(
+                        Circle()
+                            .fill(Color(NSColor.windowBackgroundColor).opacity(0.9))
+                            .padding(1)
+                    )
+                    .padding(6)
+                    .allowsHitTesting(false)
+            } else if isHovered && canDelete && !isBeingDragged {
+                Button(action: onRequestDelete) {
+                    Image(systemName: "trash.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(Color.red.opacity(0.92)))
+                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                }
+                .buttonStyle(.plain)
+                .padding(6)
+                .help("Sayfa \(pageIndex + 1)'i Sil")
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 3)
+        .overlay(alignment: .top) {
+            if dropHighlightEdge == .top {
+                PageDropInsertionLine()
+                    .offset(y: -3.5)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if dropHighlightEdge == .bottom {
+                PageDropInsertionLine()
+                    .offset(y: 3.5)
+            }
+        }
+        .opacity(isBeingDragged ? 0.42 : 1.0)
         .onHover { hovering in
             isHovered = hovering
         }
-        .onAppear {
-            loadThumbnail()
+        .task(id: "\(pageIndex)_\(revision)") {
+            await loadThumbnail()
         }
         .onDisappear {
-            // Ekranda kaybolan sayfanın görselini ve görevini RAM'den anında boşalt
-            currentTask?.cancel()
-            currentTask = nil
             thumbnailImage = nil
         }
     }
 
-    private func loadThumbnail() {
-        if let cached = PDFThumbnailCache.shared.get(url: documentURL, pageIndex: pageIndex) {
+    @MainActor
+    private func loadThumbnail() async {
+        if let cached = PDFThumbnailCache.shared.get(url: documentURL, pageIndex: pageIndex, revision: revision) {
             self.thumbnailImage = cached
             return
         }
 
-        currentTask?.cancel()
-        currentTask = Task.detached(priority: .utility) {
-            guard !Task.isCancelled else { return }
+        self.thumbnailImage = nil
+        guard let pageRef = document?.page(at: pageIndex) else { return }
 
-            // Geçici tamponların hemen serbest bırakılması için autoreleasepool içinde 140x180 boyutta oluştur
-            let img: NSImage? = autoreleasepool {
-                guard let doc = document, let page = doc.page(at: pageIndex) else { return nil }
-                return page.thumbnail(of: CGSize(width: 140, height: 180), for: .cropBox)
-            }
+        let targetURL = documentURL
+        let idx = pageIndex
+        let rev = revision
 
-            guard !Task.isCancelled, let finalImg = img else { return }
-            await MainActor.run {
-                guard !Task.isCancelled else { return }
-                PDFThumbnailCache.shared.set(url: documentURL, pageIndex: pageIndex, image: finalImg)
-                self.thumbnailImage = finalImg
+        let worker = Task.detached(priority: .utility) { () -> ThumbnailResultBox in
+            guard !Task.isCancelled else { return ThumbnailResultBox(image: nil) }
+            let rendered = autoreleasepool {
+                pageRef.thumbnail(of: CGSize(width: 140, height: 180), for: .cropBox)
             }
+            return ThumbnailResultBox(image: rendered)
         }
+
+        let result = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+
+        guard !Task.isCancelled, let finalImg = result.image else { return }
+        PDFThumbnailCache.shared.set(url: targetURL, pageIndex: idx, revision: rev, image: finalImg)
+        self.thumbnailImage = finalImg
+    }
+}
+
+private struct ThumbnailResultBox: @unchecked Sendable {
+    let image: NSImage?
+}
+
+private struct PageDropInsertionLine: View {
+    var body: some View {
+        HStack(spacing: 0) {
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: 7, height: 7)
+            Rectangle()
+                .fill(Color.accentColor)
+                .frame(height: 2.5)
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: 7, height: 7)
+        }
+        .padding(.horizontal, 4)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct PageDragReorderModifier: ViewModifier {
+    let enabled: Bool
+    let pageIndex: Int
+    @Binding var draggingPageIndex: Int?
+    @Binding var dropTargetPageIndex: Int?
+    let onMove: (Int, Int) -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .onHover { _ in
+                    if NSEvent.pressedMouseButtons == 0 && (draggingPageIndex != nil || dropTargetPageIndex != nil) {
+                        draggingPageIndex = nil
+                        dropTargetPageIndex = nil
+                    }
+                }
+                .onDrag {
+                    draggingPageIndex = pageIndex
+                    return NSItemProvider(object: "exampdf-page:\(pageIndex)" as NSString)
+                }
+                .onDrop(
+                    of: [.text],
+                    delegate: PageThumbnailDropDelegate(
+                        targetPageIndex: pageIndex,
+                        draggingPageIndex: $draggingPageIndex,
+                        dropTargetPageIndex: $dropTargetPageIndex,
+                        onMove: onMove
+                    )
+                )
+        } else {
+            content
+        }
+    }
+}
+
+private struct PageThumbnailDropDelegate: DropDelegate {
+    let targetPageIndex: Int
+    @Binding var draggingPageIndex: Int?
+    @Binding var dropTargetPageIndex: Int?
+    let onMove: (Int, Int) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggingPageIndex != nil
+    }
+
+    func dropEntered(info: DropInfo) {
+        if let from = draggingPageIndex, from != targetPageIndex {
+            dropTargetPageIndex = targetPageIndex
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: draggingPageIndex != nil ? .move : .forbidden)
+    }
+
+    func dropExited(info: DropInfo) {
+        if dropTargetPageIndex == targetPageIndex {
+            dropTargetPageIndex = nil
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let source = draggingPageIndex
+        draggingPageIndex = nil
+        dropTargetPageIndex = nil
+        guard let sourceIndex = source, sourceIndex != targetPageIndex else {
+            return false
+        }
+        onMove(sourceIndex, targetPageIndex)
+        return true
     }
 }
 
@@ -1246,6 +1442,28 @@ struct PageThumbnailCard: View {
 struct ThumbnailSidebarView: View {
     @ObservedObject var viewModel: PDFEditorViewModel
     @Binding var isPresented: Bool
+
+    @State private var isSelectionMode: Bool = false
+    @State private var selectedPageIndices: Set<Int> = []
+    @State private var lastSelectedPageIndex: Int? = nil
+    @State private var pagesPendingDeletion: Set<Int> = []
+    @State private var showDeleteConfirmation: Bool = false
+    @State private var draggingPageIndex: Int? = nil
+    @State private var dropTargetPageIndex: Int? = nil
+
+    private var deleteAlertTitle: String {
+        if pagesPendingDeletion.count == 1, let single = pagesPendingDeletion.first {
+            return "Sayfa \(single + 1) Silinsin mi?"
+        }
+        return "\(pagesPendingDeletion.count) Sayfa Silinsin mi?"
+    }
+
+    private var deleteAlertMessage: String {
+        if pagesPendingDeletion.count == 1, let single = pagesPendingDeletion.first {
+            return "Sayfa \(single + 1) PDF belgesinden silinecektir. Gerekirse ⌘Z ile geri alabilirsiniz."
+        }
+        return "Seçilen \(pagesPendingDeletion.count) sayfa PDF belgesinden silinecektir. Gerekirse ⌘Z ile geri alabilirsiniz."
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1267,6 +1485,26 @@ struct ThumbnailSidebarView: View {
 
                 Spacer()
 
+                if viewModel.pageCount > 1 {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            isSelectionMode.toggle()
+                            if !isSelectionMode {
+                                selectedPageIndices.removeAll()
+                                lastSelectedPageIndex = nil
+                            }
+                            draggingPageIndex = nil
+                            dropTargetPageIndex = nil
+                        }
+                    } label: {
+                        Text(isSelectionMode ? "Bitti" : "Seç")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help(isSelectionMode ? "Çoklu seçim modundan çık" : "Silmek için birden fazla sayfa seç")
+                }
+
                 // Kapatma Seçeneği (Close button)
                 Button {
                     withAnimation(.easeInOut(duration: 0.22)) {
@@ -1286,58 +1524,155 @@ struct ThumbnailSidebarView: View {
             .padding(.top, 12)
             .padding(.bottom, 8)
 
-            // Hızlı Kaydırma / Scrubber
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Hızlı Kaydır:")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("Sayfa \(viewModel.currentPage) / \(viewModel.pageCount)")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .foregroundStyle(Color.accentColor)
-                        .monospacedDigit()
-                }
+            // Üst Kontrol Alanı: Çoklu Seçim Çubuğu veya Hızlı Kaydırma
+            if isSelectionMode {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(selectedPageIndices.isEmpty
+                             ? "Silinecek sayfaları seçin"
+                             : "\(selectedPageIndices.count) sayfa seçildi")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(selectedPageIndices.isEmpty ? Color.secondary : Color.primary)
 
-                Slider(
-                    value: Binding(
-                        get: { Double(viewModel.currentPage) },
-                        set: { val in
-                            let target = Int(val.rounded())
-                            if target != viewModel.currentPage && target >= 1 && target <= viewModel.pageCount {
-                                viewModel.goToPage(target - 1)
+                        Spacer()
+
+                        if !selectedPageIndices.isEmpty {
+                            Button("Temizle") {
+                                selectedPageIndices.removeAll()
+                                lastSelectedPageIndex = nil
                             }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
                         }
-                    ),
-                    in: 1...Double(max(viewModel.pageCount, 1)),
-                    step: 1
+                    }
+
+                    Button(role: .destructive) {
+                        pagesPendingDeletion = selectedPageIndices
+                        showDeleteConfirmation = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("Seçilenleri Sil (\(selectedPageIndices.count))")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
+                    .disabled(selectedPageIndices.isEmpty || selectedPageIndices.count >= viewModel.pageCount)
+
+                    if selectedPageIndices.count >= viewModel.pageCount {
+                        Text("Belgede en az 1 sayfa kalmalıdır.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.red)
+                    } else if selectedPageIndices.isEmpty {
+                        Text("Aralık seçmek için ⇧ Shift ile tıklayın.")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.red.opacity(0.06))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(Color.red.opacity(0.18), lineWidth: 1)
+                        )
                 )
-                .controlSize(.small)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 6)
+            } else if viewModel.pageCount > 1 {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Hızlı Kaydır:")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("Sayfa \(viewModel.currentPage) / \(viewModel.pageCount)")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(Color.accentColor)
+                            .monospacedDigit()
+                    }
+
+                    Slider(
+                        value: Binding(
+                            get: { Double(viewModel.currentPage) },
+                            set: { val in
+                                let target = Int(val.rounded())
+                                if target != viewModel.currentPage && target >= 1 && target <= viewModel.pageCount {
+                                    viewModel.goToPage(target - 1)
+                                }
+                            }
+                        ),
+                        in: 1...Double(viewModel.pageCount),
+                        step: 1
+                    )
+                    .controlSize(.small)
+
+                    Text("Sıralamak için sayfaları sürükleyin")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.primary.opacity(0.04))
+                )
+                .padding(.horizontal, 10)
+                .padding(.bottom, 6)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.primary.opacity(0.04))
-            )
-            .padding(.horizontal, 10)
-            .padding(.bottom, 6)
 
             Divider()
 
             // Sayfa Önizlemeleri Kaydırma Listesi
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: true) {
-                    LazyVStack(spacing: 12) {
+                    LazyVStack(spacing: 6) {
                         ForEach(0..<viewModel.pageCount, id: \.self) { pageIndex in
+                            let dropEdge: PageDropHighlightEdge = {
+                                guard !isSelectionMode,
+                                      let target = dropTargetPageIndex,
+                                      target == pageIndex,
+                                      let from = draggingPageIndex,
+                                      from != pageIndex else { return .none }
+                                return from > pageIndex ? .top : .bottom
+                            }()
+
                             PageThumbnailCard(
                                 document: viewModel.pdfView?.document,
                                 pageIndex: pageIndex,
+                                revision: viewModel.documentRevision,
                                 documentURL: viewModel.fileURL,
                                 isSelected: viewModel.currentPage == (pageIndex + 1),
+                                isSelectionMode: isSelectionMode,
+                                isMarkedForDeletion: selectedPageIndices.contains(pageIndex),
+                                canDelete: viewModel.pageCount > 1,
+                                isBeingDragged: draggingPageIndex == pageIndex,
+                                dropHighlightEdge: dropEdge,
                                 onClick: {
-                                    viewModel.goToPage(pageIndex)
+                                    handleCardClick(pageIndex: pageIndex)
+                                },
+                                onRequestDelete: {
+                                    pagesPendingDeletion = [pageIndex]
+                                    showDeleteConfirmation = true
                                 }
+                            )
+                            .modifier(
+                                PageDragReorderModifier(
+                                    enabled: !isSelectionMode && viewModel.pageCount > 1,
+                                    pageIndex: pageIndex,
+                                    draggingPageIndex: $draggingPageIndex,
+                                    dropTargetPageIndex: $dropTargetPageIndex,
+                                    onMove: { from, to in
+                                        viewModel.movePage(from: from, to: to)
+                                    }
+                                )
                             )
                             .id(pageIndex + 1)
                             .contextMenu {
@@ -1352,6 +1687,45 @@ struct ThumbnailSidebarView: View {
                                 } label: {
                                     Label("Tüm Belgeyi Yazdır…", systemImage: "printer.fill")
                                 }
+
+                                if viewModel.pageCount > 1 {
+                                    Divider()
+
+                                    Button {
+                                        viewModel.movePage(from: pageIndex, to: pageIndex - 1)
+                                    } label: {
+                                        Label("Yukarı Taşı", systemImage: "arrow.up")
+                                    }
+                                    .disabled(pageIndex <= 0)
+
+                                    Button {
+                                        viewModel.movePage(from: pageIndex, to: pageIndex + 1)
+                                    } label: {
+                                        Label("Aşağı Taşı", systemImage: "arrow.down")
+                                    }
+                                    .disabled(pageIndex >= viewModel.pageCount - 1)
+
+                                    Divider()
+
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.15)) {
+                                            isSelectionMode = true
+                                            selectedPageIndices.insert(pageIndex)
+                                            lastSelectedPageIndex = pageIndex
+                                            draggingPageIndex = nil
+                                            dropTargetPageIndex = nil
+                                        }
+                                    } label: {
+                                        Label("Çoklu Sayfa Seçimi…", systemImage: "checkmark.circle")
+                                    }
+
+                                    Button(role: .destructive) {
+                                        pagesPendingDeletion = [pageIndex]
+                                        showDeleteConfirmation = true
+                                    } label: {
+                                        Label("Bu Sayfayı Sil (Sayfa \(pageIndex + 1))…", systemImage: "trash")
+                                    }
+                                }
                             }
                         }
                     }
@@ -1365,8 +1739,39 @@ struct ThumbnailSidebarView: View {
                 }
             }
         }
-        .frame(width: 210)
+        .frame(width: 224)
         .background(Color(NSColor.windowBackgroundColor))
+        .onHover { _ in
+            if NSEvent.pressedMouseButtons == 0 && (draggingPageIndex != nil || dropTargetPageIndex != nil) {
+                draggingPageIndex = nil
+                dropTargetPageIndex = nil
+            }
+        }
+        .onChange(of: viewModel.documentRevision) { _ in
+            selectedPageIndices = selectedPageIndices.filter { $0 >= 0 && $0 < viewModel.pageCount }
+            if viewModel.pageCount <= 1 {
+                isSelectionMode = false
+                selectedPageIndices.removeAll()
+                lastSelectedPageIndex = nil
+            }
+            draggingPageIndex = nil
+            dropTargetPageIndex = nil
+        }
+        .alert(deleteAlertTitle, isPresented: $showDeleteConfirmation) {
+            Button("Vazgeç", role: .cancel) {
+                pagesPendingDeletion.removeAll()
+            }
+            Button("Sil", role: .destructive) {
+                let toDelete = pagesPendingDeletion
+                pagesPendingDeletion.removeAll()
+                selectedPageIndices.removeAll()
+                lastSelectedPageIndex = nil
+                isSelectionMode = false
+                viewModel.deletePages(at: toDelete)
+            }
+        } message: {
+            Text(deleteAlertMessage)
+        }
         .onExitCommand {
             withAnimation(.easeInOut(duration: 0.22)) {
                 isPresented = false
@@ -1374,7 +1779,28 @@ struct ThumbnailSidebarView: View {
             }
         }
         .onDisappear {
+            draggingPageIndex = nil
+            dropTargetPageIndex = nil
             PDFThumbnailCache.shared.clear()
+        }
+    }
+
+    private func handleCardClick(pageIndex: Int) {
+        if isSelectionMode {
+            let isShift = NSEvent.modifierFlags.contains(.shift)
+            if isShift, let last = lastSelectedPageIndex {
+                let range = min(last, pageIndex)...max(last, pageIndex)
+                for idx in range {
+                    selectedPageIndices.insert(idx)
+                }
+            } else if selectedPageIndices.contains(pageIndex) {
+                selectedPageIndices.remove(pageIndex)
+            } else {
+                selectedPageIndices.insert(pageIndex)
+            }
+            lastSelectedPageIndex = pageIndex
+        } else {
+            viewModel.goToPage(pageIndex)
         }
     }
 }

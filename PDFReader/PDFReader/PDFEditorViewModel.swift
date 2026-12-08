@@ -262,6 +262,7 @@ final class PDFEditorViewModel: ObservableObject {
     @Published var canRedo: Bool = false
     @Published var currentPage: Int = 1
     @Published var pageCount: Int = 0
+    @Published var documentRevision: Int = 0
     @Published var isSaving: Bool = false
     @Published var savedRecently: Bool = false
     @Published var eraserRadius: CGFloat = 18
@@ -301,6 +302,8 @@ final class PDFEditorViewModel: ObservableObject {
         case remove(PDFAnnotation, Int)
         case replace(old: PDFAnnotation, new: PDFAnnotation, index: Int)
         case move(annotation: PDFAnnotation, oldBounds: CGRect, newBounds: CGRect, index: Int)
+        case deletePages([(index: Int, page: PDFPage)])
+        case movePage(from: Int, to: Int)
     }
     private var undoStack: [Action] = []
     private var redoStack: [Action] = []
@@ -313,6 +316,7 @@ final class PDFEditorViewModel: ObservableObject {
         self.pdfView = pdfView
         self.fileURL = url
         self.hasUnsavedChanges = false
+        self.documentRevision = 0
         self.zoomScalePercent = Int(round(pdfView.scaleFactor * 100))
         self.isAutoScaled = pdfView.autoScales
         if let doc = pdfView.document {
@@ -575,6 +579,238 @@ final class PDFEditorViewModel: ObservableObject {
         updateStacks()
     }
 
+    // MARK: - Sayfa Silme & Sıralama (Page Management)
+    private func prepareForPageMutation() {
+        if let apv = pdfView as? AnnotatablePDFView {
+            apv.dismissActiveTextBox(commit: true)
+        }
+        saveTask?.cancel()
+        if isSaving {
+            SafePDFWriter.shared.waitForPendingWrites()
+        }
+        clearSearchHighlight()
+    }
+
+    private func remappedIndex(_ idx: Int, movedFrom from: Int, to: Int) -> Int {
+        if idx == from { return to }
+        if from < to && idx > from && idx <= to { return idx - 1 }
+        if from > to && idx >= to && idx < from { return idx + 1 }
+        return idx
+    }
+
+    private func adjustPinnedAndReturnAfterDeleting(_ deletedIndices: Set<Int>) {
+        if let pinned = pinnedPageIndex {
+            if deletedIndices.contains(pinned) {
+                pinnedPageIndex = nil
+                pinnedViewportState = nil
+                if let url = fileURL {
+                    AppSettings.shared.savePinnedPage(nil, for: url)
+                    AppSettings.shared.savePinnedViewportState(nil, for: url)
+                }
+            } else {
+                let newPinned = pinned - deletedIndices.filter { $0 < pinned }.count
+                pinnedPageIndex = newPinned
+                if var vp = pinnedViewportState {
+                    vp.pageIndex = newPinned
+                    pinnedViewportState = vp
+                    if let url = fileURL {
+                        AppSettings.shared.savePinnedViewportState(vp, for: url)
+                    }
+                }
+                if let url = fileURL {
+                    AppSettings.shared.savePinnedPage(newPinned, for: url)
+                }
+            }
+        }
+
+        if let ret = returnPageIndex {
+            if deletedIndices.contains(ret) {
+                returnPageIndex = nil
+                returnViewportState = nil
+            } else {
+                let newRet = ret - deletedIndices.filter { $0 < ret }.count
+                returnPageIndex = newRet
+                if var vp = returnViewportState {
+                    vp.pageIndex = newRet
+                    returnViewportState = vp
+                }
+            }
+        }
+    }
+
+    private func adjustPinnedAndReturnAfterInserting(_ insertedAscending: [Int]) {
+        if let pinned = pinnedPageIndex {
+            var newPinned = pinned
+            for ins in insertedAscending {
+                if newPinned >= ins {
+                    newPinned += 1
+                }
+            }
+            pinnedPageIndex = newPinned
+            if var vp = pinnedViewportState {
+                vp.pageIndex = newPinned
+                pinnedViewportState = vp
+                if let url = fileURL {
+                    AppSettings.shared.savePinnedViewportState(vp, for: url)
+                }
+            }
+            if let url = fileURL {
+                AppSettings.shared.savePinnedPage(newPinned, for: url)
+            }
+        }
+
+        if let ret = returnPageIndex {
+            var newRet = ret
+            for ins in insertedAscending {
+                if newRet >= ins {
+                    newRet += 1
+                }
+            }
+            returnPageIndex = newRet
+            if var vp = returnViewportState {
+                vp.pageIndex = newRet
+                returnViewportState = vp
+            }
+        }
+    }
+
+    private func adjustPinnedAndReturnAfterMoving(from: Int, to: Int) {
+        if let pinned = pinnedPageIndex {
+            let newPinned = remappedIndex(pinned, movedFrom: from, to: to)
+            pinnedPageIndex = newPinned
+            if var vp = pinnedViewportState {
+                vp.pageIndex = newPinned
+                pinnedViewportState = vp
+                if let url = fileURL {
+                    AppSettings.shared.savePinnedViewportState(vp, for: url)
+                }
+            }
+            if let url = fileURL {
+                AppSettings.shared.savePinnedPage(newPinned, for: url)
+            }
+        }
+
+        if let ret = returnPageIndex {
+            let newRet = remappedIndex(ret, movedFrom: from, to: to)
+            returnPageIndex = newRet
+            if var vp = returnViewportState {
+                vp.pageIndex = newRet
+                returnViewportState = vp
+            }
+        }
+    }
+
+    private func finishPageMutation(targetPageIndex: Int, doc: PDFDocument, toast: String, saveImmediately: Bool) {
+        pageCount = doc.pageCount
+        PDFThumbnailCache.shared.clear()
+        documentRevision += 1
+
+        let clampedTarget = max(0, min(targetPageIndex, max(0, doc.pageCount - 1)))
+        if let pv = pdfView {
+            pv.layoutDocumentView()
+            if let page = doc.page(at: clampedTarget) {
+                pv.go(to: page)
+            }
+            pv.setNeedsDisplay(pv.bounds)
+            DispatchQueue.main.async { [weak pv] in
+                pv?.layoutDocumentView()
+                pv?.setNeedsDisplay(pv?.bounds ?? .zero)
+            }
+        }
+
+        currentPage = clampedTarget + 1
+        if let url = fileURL {
+            AppSettings.shared.saveLastPage(clampedTarget, for: url, pageCount: doc.pageCount)
+            AppSettings.shared.updateRecentFile(url: url, pageIndex: clampedTarget, pageCount: doc.pageCount)
+            RecentFileMetadataCache.invalidate(for: url.path)
+        }
+
+        if isSearchVisible && !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+            performSearch()
+        }
+
+        hasUnsavedChanges = true
+        updateStacks()
+        showQuickJumpToast(toast)
+
+        if saveImmediately && AppSettings.shared.autoSaveEnabled {
+            saveNow()
+        } else {
+            scheduleSave()
+        }
+    }
+
+    /// Belgeden tek veya birden fazla sayfayı (0-tabanlı indeksler) siler; en az 1 sayfa korunur.
+    func deletePages(at indices: Set<Int>) {
+        guard let doc = pdfView?.document else { return }
+        let validAsc = indices.filter { $0 >= 0 && $0 < doc.pageCount }.sorted()
+        guard !validAsc.isEmpty else { return }
+
+        guard validAsc.count < doc.pageCount else {
+            showQuickJumpToast("Belgede en az 1 sayfa kalmalıdır")
+            return
+        }
+
+        prepareForPageMutation()
+
+        let removedPages: [(index: Int, page: PDFPage)] = validAsc.compactMap { idx in
+            guard let page = doc.page(at: idx) else { return nil }
+            return (index: idx, page: page)
+        }
+        guard removedPages.count == validAsc.count else { return }
+
+        let oldCurrentIdx = max(0, min(currentPage - 1, doc.pageCount - 1))
+        let deletedBefore = validAsc.filter { $0 < oldCurrentIdx }.count
+
+        for idx in validAsc.reversed() {
+            doc.removePage(at: idx)
+        }
+
+        adjustPinnedAndReturnAfterDeleting(Set(validAsc))
+        undoStack.append(.deletePages(removedPages))
+        if undoStack.count > 30 { undoStack.removeFirst() }
+        redoStack.removeAll()
+
+        let targetIdx = max(0, min(oldCurrentIdx - deletedBefore, doc.pageCount - 1))
+        let toast = removedPages.count == 1
+            ? "🗑 Sayfa \(validAsc[0] + 1) silindi (⌘Z ile geri al)"
+            : "🗑 \(removedPages.count) sayfa silindi (⌘Z ile geri al)"
+        finishPageMutation(targetPageIndex: targetIdx, doc: doc, toast: toast, saveImmediately: true)
+    }
+
+    func deletePage(at index: Int) {
+        deletePages(at: [index])
+    }
+
+    /// Sayfayı belirtilen yeni indekse taşır (0-tabanlı).
+    func movePage(from sourceIndex: Int, to destinationIndex: Int) {
+        guard let doc = pdfView?.document,
+              doc.pageCount > 1,
+              sourceIndex != destinationIndex,
+              sourceIndex >= 0 && sourceIndex < doc.pageCount,
+              destinationIndex >= 0 && destinationIndex < doc.pageCount else { return }
+
+        prepareForPageMutation()
+        guard let page = doc.page(at: sourceIndex) else { return }
+
+        let oldCurrentIdx = max(0, min(currentPage - 1, doc.pageCount - 1))
+        doc.removePage(at: sourceIndex)
+        doc.insert(page, at: destinationIndex)
+
+        adjustPinnedAndReturnAfterMoving(from: sourceIndex, to: destinationIndex)
+        undoStack.append(.movePage(from: sourceIndex, to: destinationIndex))
+        if undoStack.count > 30 { undoStack.removeFirst() }
+        redoStack.removeAll()
+
+        let targetIdx = remappedIndex(oldCurrentIdx, movedFrom: sourceIndex, to: destinationIndex)
+        finishPageMutation(
+            targetPageIndex: targetIdx,
+            doc: doc,
+            toast: "↕️ Sayfa \(sourceIndex + 1) → Sayfa \(destinationIndex + 1) konumuna taşındı",
+            saveImmediately: true
+        )
+    }
+
     // MARK: - Undo
     func undo() {
         guard let action = undoStack.popLast(), let doc = pdfView?.document else { return }
@@ -598,6 +834,39 @@ final class PDFEditorViewModel: ObservableObject {
         case .move(let ann, let oldBounds, let newBounds, let idx):
             ann.bounds = oldBounds
             redoStack.append(.move(annotation: ann, oldBounds: newBounds, newBounds: oldBounds, index: idx))
+        case .deletePages(let removedPages):
+            prepareForPageMutation()
+            for item in removedPages {
+                doc.insert(item.page, at: min(item.index, doc.pageCount))
+            }
+            adjustPinnedAndReturnAfterInserting(removedPages.map(\.index))
+            redoStack.append(.deletePages(removedPages))
+            finishPageMutation(
+                targetPageIndex: removedPages.first?.index ?? 0,
+                doc: doc,
+                toast: "↩️ \(removedPages.count) sayfa geri getirildi",
+                saveImmediately: true
+            )
+            return
+        case .movePage(let from, let to):
+            guard to >= 0 && to < doc.pageCount, let page = doc.page(at: to) else {
+                updateStacks()
+                return
+            }
+            prepareForPageMutation()
+            let oldCurrentIdx = max(0, min(currentPage - 1, doc.pageCount - 1))
+            doc.removePage(at: to)
+            let insertAt = min(from, doc.pageCount)
+            doc.insert(page, at: insertAt)
+            adjustPinnedAndReturnAfterMoving(from: to, to: insertAt)
+            redoStack.append(.movePage(from: from, to: to))
+            finishPageMutation(
+                targetPageIndex: remappedIndex(oldCurrentIdx, movedFrom: to, to: insertAt),
+                doc: doc,
+                toast: "↩️ Sayfa sıralaması geri alındı",
+                saveImmediately: true
+            )
+            return
         }
         hasUnsavedChanges = true
         pdfView?.setNeedsDisplay(pdfView!.bounds)
@@ -620,6 +889,43 @@ final class PDFEditorViewModel: ObservableObject {
             }
         case .move(let ann, _, let newBounds, _):
             ann.bounds = newBounds
+        case .deletePages(let removedPages):
+            prepareForPageMutation()
+            let oldCurrentIdx = max(0, min(currentPage - 1, max(0, doc.pageCount - 1)))
+            let deletedBefore = removedPages.filter { $0.index < oldCurrentIdx }.count
+            for item in removedPages.reversed() where item.index < doc.pageCount {
+                doc.removePage(at: item.index)
+            }
+            adjustPinnedAndReturnAfterDeleting(Set(removedPages.map(\.index)))
+            undoStack.append(.deletePages(removedPages))
+            if undoStack.count > 30 { undoStack.removeFirst() }
+            finishPageMutation(
+                targetPageIndex: max(0, min(oldCurrentIdx - deletedBefore, doc.pageCount - 1)),
+                doc: doc,
+                toast: "🗑 \(removedPages.count) sayfa tekrar silindi",
+                saveImmediately: true
+            )
+            return
+        case .movePage(let from, let to):
+            guard from >= 0 && from < doc.pageCount, let page = doc.page(at: from) else {
+                updateStacks()
+                return
+            }
+            prepareForPageMutation()
+            let oldCurrentIdx = max(0, min(currentPage - 1, doc.pageCount - 1))
+            doc.removePage(at: from)
+            let insertAt = min(to, doc.pageCount)
+            doc.insert(page, at: insertAt)
+            adjustPinnedAndReturnAfterMoving(from: from, to: insertAt)
+            undoStack.append(.movePage(from: from, to: to))
+            if undoStack.count > 30 { undoStack.removeFirst() }
+            finishPageMutation(
+                targetPageIndex: remappedIndex(oldCurrentIdx, movedFrom: from, to: insertAt),
+                doc: doc,
+                toast: "↕️ Sayfa sıralaması yinelendi",
+                saveImmediately: true
+            )
+            return
         }
         undoStack.append(action)
         if undoStack.count > 30 { undoStack.removeFirst() }
@@ -685,7 +991,10 @@ final class PDFEditorViewModel: ObservableObject {
         let ok = await SafePDFWriter.shared.write(document: doc, to: url)
         isSaving = false
         if ok {
-            hasUnsavedChanges = false
+            if !hasPendingSave {
+                hasUnsavedChanges = false
+            }
+            RecentFileMetadataCache.invalidate(for: url.path)
             savedRecentlyTask?.cancel()
             savedRecently = true
             savedRecentlyTask = Task {

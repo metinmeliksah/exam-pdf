@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Platform-macOS%2013.0%2B-blue?logo=apple" alt="macOS" />
   <img src="https://img.shields.io/badge/Architecture-Universal%20(Apple%20Silicon%20%26%20Intel)-brightgreen" alt="Universal" />
   <img src="https://img.shields.io/badge/Swift-5.0%2B-orange?logo=swift" alt="Swift" />
-  <img src="https://img.shields.io/badge/Version-1.0.0-purple" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-1.1.0-purple" alt="Version" />
   <img src="https://img.shields.io/badge/License-MIT-lightgrey" alt="License" />
 </p>
 
@@ -81,6 +81,14 @@ Standart PDF okuyucularda cevap anahtarına bakmak için yüzlerce sayfa ileri-g
 
 ### 🔒 8. Gizlilik & %100 Çevrimdışı Çalışma
 - Hiçbir veri veya belge internete aktarılmaz; telemetri veya izleyici içermez. Tamamen yerel çalışır.
+
+### ⭐️ 9. Ana Sayfa Favorileri & Sürükle-Bırak Sıralama
+- Sık kullandığınız PDF'leri ana sayfadaki **Favoriler** bölümüne sabitleyin; son kullanılanlar, araç çubuğu veya Finder üzerinden sürükle-bırak ile kolayca ekleyin.
+- Favori kartlarını sürükle-bırak ile dilediğiniz sıraya göre düzenleyin.
+
+### 🗂️ 10. Sayfa Silme & Sürükle-Bırak Sayfa Sıralama
+- **Sayfalar (`⇧⌘P`)** panelinden tekli veya çoklu seçimle istemediğiniz sayfaları PDF'ten silin (`⌘Z` / `⇧⌘Z` ile geri alınabilir).
+- Sayfa önizlemelerini sürükle-bırak ile taşıyarak PDF sayfa sırasını doğrudan güncelleyin.
 
 ---
 

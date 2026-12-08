@@ -1185,7 +1185,7 @@ struct SettingsView: View {
                     Text("ExamPDF")
                         .font(.system(size: 16, weight: .bold))
 
-                    let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+                    let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
                     Text("Sürüm \(appVersion) (macOS Native)")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
