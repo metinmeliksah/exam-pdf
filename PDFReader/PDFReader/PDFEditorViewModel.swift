@@ -3,138 +3,6 @@ import PDFKit
 import Combine
 import SwiftUI
 
-// MARK: - Safe PDF Writer & Atomic Saver
-final class SafePDFWriter: @unchecked Sendable {
-    static let shared = SafePDFWriter()
-
-    private let queue = DispatchQueue(label: "com.metinmeliksah.ExamPDF.SafePDFWriter", qos: .utility)
-
-    /// Asynchronous atomic write with temp file, thorough integrity verification and atomic replacement.
-    /// Strictly serialized on a dedicated background queue to guarantee zero concurrent writes.
-    func write(document: PDFDocument, to targetURL: URL) async -> Bool {
-        return await withCheckedContinuation { continuation in
-            queue.async {
-                let cleanTarget = targetURL.standardizedFileURL
-                let ok = Self.performAtomicWrite(document: document, to: cleanTarget)
-                continuation.resume(returning: ok)
-            }
-        }
-    }
-
-    /// Synchronous atomic write used during application termination or modal save
-    func writeSync(document: PDFDocument, to targetURL: URL) -> Bool {
-        let cleanTarget = targetURL.standardizedFileURL
-        var ok = false
-        queue.sync {
-            ok = Self.performAtomicWrite(document: document, to: cleanTarget)
-        }
-        return ok
-    }
-
-    private static func performAtomicWrite(document: PDFDocument, to cleanTarget: URL) -> Bool {
-        let fm = FileManager.default
-        let dir = cleanTarget.deletingLastPathComponent()
-
-        // Hedef dizinin varlığından emin ol
-        if !fm.fileExists(atPath: dir.path) {
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: nil)
-        }
-
-        let tempName = ".\(cleanTarget.lastPathComponent).\(UUID().uuidString).tmp"
-        let tempURL = dir.appendingPathComponent(tempName)
-
-        // 1. Asla orijinal dosyaya doğrudan yazma; önce geçici dosyaya yaz
-        guard document.write(to: tempURL) else {
-            try? fm.removeItem(at: tempURL)
-            return false
-        }
-
-        // 2. Geçici dosyanın varlığını ve boyutunu doğrula
-        guard let attrs = try? fm.attributesOfItem(atPath: tempURL.path),
-              let size = attrs[.size] as? Int64, size > 100 else {
-            try? fm.removeItem(at: tempURL)
-            return false
-        }
-
-        // 3. PDF başlığını doğrula (%PDF- ile başlamalı)
-        guard let fileHandle = try? FileHandle(forReadingFrom: tempURL) else {
-            try? fm.removeItem(at: tempURL)
-            return false
-        }
-        let headerData = fileHandle.readData(ofLength: 10)
-        try? fileHandle.close()
-        guard let headerStr = String(data: headerData, encoding: .ascii), headerStr.hasPrefix("%PDF-") else {
-            try? fm.removeItem(at: tempURL)
-            return false
-        }
-
-        // 4. KRİTİK DOĞRULAMA: Yazılan dosya PDFKit ile açılabiliyor mu ve sayfa sayısı tam mı?
-        // Bu kontrol sayesinde asla eksik/kırpılmış veya bozuk bir PDF orijinal dosyanın üzerine yazılamaz!
-        let expectedPages = document.pageCount
-        if expectedPages > 0 {
-            if let verifyDoc = PDFDocument(url: tempURL) {
-                guard verifyDoc.pageCount == expectedPages else {
-                    print("PDF doğrulama hatası: Beklenen \(expectedPages) sayfa, yazılan \(verifyDoc.pageCount) sayfa. Orijinal dosyayı korumak için kayıt iptal edildi.")
-                    try? fm.removeItem(at: tempURL)
-                    return false
-                }
-            }
-        }
-
-        // 5. Orijinal dosya varsa, değişiklikten önce otomatik güvenlik yedeği oluştur (.bak)
-        if fm.fileExists(atPath: cleanTarget.path) {
-            createSafetyBackup(of: cleanTarget)
-        }
-
-        // 6. Atomik dosya değişimi (Atomic Replacement)
-        if fm.fileExists(atPath: cleanTarget.path) {
-            do {
-                _ = try fm.replaceItemAt(cleanTarget, withItemAt: tempURL, backupItemName: nil, options: [])
-                return true
-            } catch {
-                // replaceItemAt dosya sistemi kısıtlaması nedeniyle başarısız olursa güvenli fallback
-                let fallbackBackup = dir.appendingPathComponent(".\(cleanTarget.lastPathComponent).save_backup_\(UUID().uuidString)")
-                do {
-                    try fm.copyItem(at: cleanTarget, to: fallbackBackup)
-                    try fm.removeItem(at: cleanTarget)
-                    try fm.moveItem(at: tempURL, to: cleanTarget)
-                    try? fm.removeItem(at: fallbackBackup)
-                    return true
-                } catch {
-                    // Hata durumunda orijinal dosyayı geri yükle
-                    if !fm.fileExists(atPath: cleanTarget.path), fm.fileExists(atPath: fallbackBackup.path) {
-                        try? fm.moveItem(at: fallbackBackup, to: cleanTarget)
-                    }
-                    try? fm.removeItem(at: fallbackBackup)
-                    try? fm.removeItem(at: tempURL)
-                    return false
-                }
-            }
-        } else {
-            do {
-                try fm.moveItem(at: tempURL, to: cleanTarget)
-                return true
-            } catch {
-                try? fm.removeItem(at: tempURL)
-                return false
-            }
-        }
-    }
-
-    /// Orijinal PDF'in üzerine yazılmadan önce hem dosyanın yanına (.bak) hem de App Support klasörüne yedek alır
-    private static func createSafetyBackup(of url: URL) {
-        let fm = FileManager.default
-        let localBak = url.appendingPathExtension("bak")
-        try? fm.removeItem(at: localBak)
-        try? fm.copyItem(at: url, to: localBak)
-    }
-
-    /// Wait for pending writes
-    func waitForPendingWrites(timeout: TimeInterval = 5.0) {
-        queue.sync { }
-    }
-}
-
 // MARK: - PDF Auto-Recovery
 enum PDFAutoRecovery {
     /// Attempts to open a PDFDocument from URL.
@@ -270,6 +138,7 @@ final class PDFEditorViewModel: ObservableObject {
     @Published var zoomScalePercent: Int = 100
     @Published var isAutoScaled: Bool = true
     @Published private(set) var hasUnsavedChanges: Bool = false
+    @Published var deletedVaultEntries: [DeletedPageVaultEntry] = []
 
     // MARK: - Quick Switch / Cevap Anahtarı (Sabit Sayfa)
     @Published var pinnedPageIndex: Int? = nil       // 0-tabanlı sabit sayfa indeksi
@@ -302,7 +171,7 @@ final class PDFEditorViewModel: ObservableObject {
         case remove(PDFAnnotation, Int)
         case replace(old: PDFAnnotation, new: PDFAnnotation, index: Int)
         case move(annotation: PDFAnnotation, oldBounds: CGRect, newBounds: CGRect, index: Int)
-        case deletePages([(index: Int, page: PDFPage)])
+        case deletePages([(index: Int, page: PDFPage)], vaultEntryIDs: [String])
         case movePage(from: Int, to: Int)
     }
     private var undoStack: [Action] = []
@@ -311,16 +180,37 @@ final class PDFEditorViewModel: ObservableObject {
     private var saveTask: Task<Void, Never>?
     private var savedRecentlyTask: Task<Void, Never>?
     private var hasPendingSave: Bool = false
+    private var diskPageCount: Int = 0
+    private nonisolated(unsafe) var vaultObserver: NSObjectProtocol?
 
-    func setup(pdfView: PDFKit.PDFView, url: URL?) {
+    init() {
+        vaultObserver = NotificationCenter.default.addObserver(
+            forName: .deletedPageVaultDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshDeletedVaultEntries()
+            }
+        }
+    }
+
+    deinit {
+        if let obs = vaultObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    func setup(pdfView: PDFKit.PDFView, url: URL?, recoveredOperations: Int = 0) {
         self.pdfView = pdfView
         self.fileURL = url
-        self.hasUnsavedChanges = false
+        self.hasUnsavedChanges = recoveredOperations > 0
         self.documentRevision = 0
         self.zoomScalePercent = Int(round(pdfView.scaleFactor * 100))
         self.isAutoScaled = pdfView.autoScales
         if let doc = pdfView.document {
             pageCount = doc.pageCount
+            diskPageCount = doc.pageCount
             if let url = url {
                 AppSettings.shared.updateRecentFile(url: url, pageIndex: currentPage - 1, pageCount: doc.pageCount)
             }
@@ -331,6 +221,27 @@ final class PDFEditorViewModel: ObservableObject {
             returnPageIndex = nil
             returnViewportState = nil
         }
+        refreshDeletedVaultEntries()
+        if recoveredOperations > 0 {
+            showQuickJumpToast("🛡️ Beklenmedik kapanış öncesi \(recoveredOperations) işlem kurtarıldı")
+            if AppSettings.shared.autoSaveEnabled {
+                scheduleSave()
+            }
+        }
+    }
+
+    func refreshDeletedVaultEntries() {
+        guard let url = fileURL else {
+            deletedVaultEntries = []
+            return
+        }
+        deletedVaultEntries = DeletedPageVault.shared.visibleEntries(for: url)
+    }
+
+    private func appendWAL(_ operation: WALOperation) {
+        guard let url = fileURL else { return }
+        let baseCount = max(diskPageCount > 0 ? diskPageCount : (pdfView?.document?.pageCount ?? pageCount), 1)
+        WALManager.shared.append(operation, for: url, basePageCount: baseCount)
     }
 
     // MARK: - Quick Jump / Cevap Anahtarı Yönetimi
@@ -553,6 +464,9 @@ final class PDFEditorViewModel: ObservableObject {
         redoStack.removeAll()
         hasUnsavedChanges = true
         updateStacks()
+        if let payload = WALAnnotationPayload(annotation: annotation) {
+            appendWAL(.addAnnotation(pageIndex: pageIndex, payload: payload))
+        }
     }
 
     func recordRemove(annotation: PDFAnnotation, pageIndex: Int) {
@@ -561,6 +475,11 @@ final class PDFEditorViewModel: ObservableObject {
         redoStack.removeAll()
         hasUnsavedChanges = true
         updateStacks()
+        appendWAL(.removeAnnotation(pageIndex: pageIndex, matcher: WALAnnotationMatcher(annotation: annotation)))
+    }
+
+    func recordWALRemoveOnly(annotation: PDFAnnotation, pageIndex: Int) {
+        appendWAL(.removeAnnotation(pageIndex: pageIndex, matcher: WALAnnotationMatcher(annotation: annotation)))
     }
 
     func recordReplace(old: PDFAnnotation, new: PDFAnnotation, pageIndex: Int) {
@@ -569,6 +488,9 @@ final class PDFEditorViewModel: ObservableObject {
         redoStack.removeAll()
         hasUnsavedChanges = true
         updateStacks()
+        if let payload = WALAnnotationPayload(annotation: new) {
+            appendWAL(.replaceAnnotation(pageIndex: pageIndex, oldMatcher: WALAnnotationMatcher(annotation: old), newPayload: payload))
+        }
     }
 
     func recordMove(annotation: PDFAnnotation, oldBounds: CGRect, newBounds: CGRect, pageIndex: Int) {
@@ -577,6 +499,39 @@ final class PDFEditorViewModel: ObservableObject {
         redoStack.removeAll()
         hasUnsavedChanges = true
         updateStacks()
+        appendWAL(.moveAnnotation(pageIndex: pageIndex, matcher: WALAnnotationMatcher(annotation: annotation), newBounds: CodableRect(newBounds)))
+    }
+
+    func recordFreeTextUpdate(
+        oldMatcher: WALAnnotationMatcher,
+        annotation: PDFAnnotation,
+        oldBounds: CGRect,
+        newBounds: CGRect,
+        boundsChanged: Bool,
+        textChanged: Bool,
+        pageIndex: Int
+    ) {
+        if boundsChanged {
+            undoStack.append(.move(annotation: annotation, oldBounds: oldBounds, newBounds: newBounds, index: pageIndex))
+            if undoStack.count > 30 { undoStack.removeFirst() }
+            redoStack.removeAll()
+        }
+        if boundsChanged || textChanged {
+            let fontName = annotation.font?.fontName ?? NSFont.systemFont(ofSize: 14).fontName
+            let fontSize = Double(annotation.font?.pointSize ?? 14)
+            let color = CodableColor(nsColor: annotation.fontColor ?? .black)
+            appendWAL(.updateFreeText(
+                pageIndex: pageIndex,
+                matcher: oldMatcher,
+                newText: annotation.contents ?? "",
+                newBounds: CodableRect(newBounds),
+                fontName: fontName,
+                fontSize: fontSize,
+                textColor: color
+            ))
+            hasUnsavedChanges = true
+            updateStacks()
+        }
     }
 
     // MARK: - Sayfa Silme & Sıralama (Page Management)
@@ -759,6 +714,26 @@ final class PDFEditorViewModel: ObservableObject {
         }
         guard removedPages.count == validAsc.count else { return }
 
+        var vaultEntryIDs: [String] = []
+        if let url = fileURL {
+            for (idx, page) in removedPages {
+                let pageData: Data? = page.dataRepresentation ?? {
+                    let single = PDFDocument()
+                    single.insert(page, at: 0)
+                    return single.dataRepresentation()
+                }()
+                if let data = pageData {
+                    let entryID = DeletedPageVault.shared.archivePage(
+                        data: data,
+                        sourceURL: url,
+                        originalPageIndex: idx,
+                        pageLabel: page.label
+                    )
+                    vaultEntryIDs.append(entryID)
+                }
+            }
+        }
+
         let oldCurrentIdx = max(0, min(currentPage - 1, doc.pageCount - 1))
         let deletedBefore = validAsc.filter { $0 < oldCurrentIdx }.count
 
@@ -767,19 +742,59 @@ final class PDFEditorViewModel: ObservableObject {
         }
 
         adjustPinnedAndReturnAfterDeleting(Set(validAsc))
-        undoStack.append(.deletePages(removedPages))
+        undoStack.append(.deletePages(removedPages, vaultEntryIDs: vaultEntryIDs))
         if undoStack.count > 30 { undoStack.removeFirst() }
         redoStack.removeAll()
+        appendWAL(.deletePages(indices: validAsc, vaultEntryIDs: vaultEntryIDs))
+        refreshDeletedVaultEntries()
 
         let targetIdx = max(0, min(oldCurrentIdx - deletedBefore, doc.pageCount - 1))
         let toast = removedPages.count == 1
-            ? "🗑 Sayfa \(validAsc[0] + 1) silindi (⌘Z ile geri al)"
-            : "🗑 \(removedPages.count) sayfa silindi (⌘Z ile geri al)"
+            ? "🗑 Sayfa \(validAsc[0] + 1) silindi (⌘Z veya Kasadan geri al)"
+            : "🗑 \(removedPages.count) sayfa silindi (⌘Z veya Kasadan geri al)"
         finishPageMutation(targetPageIndex: targetIdx, doc: doc, toast: toast, saveImmediately: true)
     }
 
     func deletePage(at index: Int) {
         deletePages(at: [index])
+    }
+
+    /// Silinen Sayfalar Kasası'ndan sayfayı özgün konumuna geri yükler
+    func restorePageFromVault(_ entry: DeletedPageVaultEntry) {
+        guard let doc = pdfView?.document,
+              let restoredPage = DeletedPageVault.shared.loadPageSync(entryID: entry.id) else {
+            showQuickJumpToast("Sayfa kasadan yüklenemedi")
+            return
+        }
+
+        prepareForPageMutation()
+        let insertIdx = max(0, min(entry.originalPageIndex, doc.pageCount))
+        doc.insert(restoredPage, at: insertIdx)
+        adjustPinnedAndReturnAfterInserting([insertIdx])
+
+        undoStack.removeAll { action in
+            if case .deletePages(_, let ids) = action {
+                return ids == [entry.id]
+            }
+            return false
+        }
+        updateStacks()
+
+        appendWAL(.restorePages(pages: [WALRestoredPageRef(index: insertIdx, vaultEntryID: entry.id)]))
+        DeletedPageVault.shared.setPendingUndoCleanup(true, forIDs: [entry.id])
+        refreshDeletedVaultEntries()
+
+        finishPageMutation(
+            targetPageIndex: insertIdx,
+            doc: doc,
+            toast: "♻️ Sayfa \(insertIdx + 1) kasadan geri yüklendi",
+            saveImmediately: true
+        )
+    }
+
+    func permanentlyDeleteFromVault(_ entry: DeletedPageVaultEntry) {
+        DeletedPageVault.shared.deleteEntryPermanently(id: entry.id)
+        refreshDeletedVaultEntries()
     }
 
     /// Sayfayı belirtilen yeni indekse taşır (0-tabanlı).
@@ -801,6 +816,7 @@ final class PDFEditorViewModel: ObservableObject {
         undoStack.append(.movePage(from: sourceIndex, to: destinationIndex))
         if undoStack.count > 30 { undoStack.removeFirst() }
         redoStack.removeAll()
+        appendWAL(.movePage(from: sourceIndex, to: destinationIndex))
 
         let targetIdx = remappedIndex(oldCurrentIdx, movedFrom: sourceIndex, to: destinationIndex)
         finishPageMutation(
@@ -819,28 +835,44 @@ final class PDFEditorViewModel: ObservableObject {
             if let page = doc.page(at: idx) {
                 page.removeAnnotation(ann)
                 redoStack.append(.add(ann, idx))
+                appendWAL(.removeAnnotation(pageIndex: idx, matcher: WALAnnotationMatcher(annotation: ann)))
             }
         case .remove(let ann, let idx):
             if let page = doc.page(at: idx) {
                 page.addAnnotation(ann)
                 redoStack.append(.remove(ann, idx))
+                if let payload = WALAnnotationPayload(annotation: ann) {
+                    appendWAL(.addAnnotation(pageIndex: idx, payload: payload))
+                }
             }
         case .replace(let old, let new, let idx):
             if let page = doc.page(at: idx) {
                 page.removeAnnotation(new)
                 page.addAnnotation(old)
                 redoStack.append(.replace(old: new, new: old, index: idx))
+                if let payload = WALAnnotationPayload(annotation: old) {
+                    appendWAL(.replaceAnnotation(pageIndex: idx, oldMatcher: WALAnnotationMatcher(annotation: new), newPayload: payload))
+                }
             }
         case .move(let ann, let oldBounds, let newBounds, let idx):
             ann.bounds = oldBounds
             redoStack.append(.move(annotation: ann, oldBounds: newBounds, newBounds: oldBounds, index: idx))
-        case .deletePages(let removedPages):
+            appendWAL(.moveAnnotation(pageIndex: idx, matcher: WALAnnotationMatcher(annotation: ann), newBounds: CodableRect(oldBounds)))
+        case .deletePages(let removedPages, let vaultEntryIDs):
             prepareForPageMutation()
             for item in removedPages {
                 doc.insert(item.page, at: min(item.index, doc.pageCount))
             }
             adjustPinnedAndReturnAfterInserting(removedPages.map(\.index))
-            redoStack.append(.deletePages(removedPages))
+            redoStack.append(.deletePages(removedPages, vaultEntryIDs: vaultEntryIDs))
+            if vaultEntryIDs.count == removedPages.count {
+                let refs = zip(removedPages, vaultEntryIDs).map {
+                    WALRestoredPageRef(index: $0.0.index, vaultEntryID: $0.1)
+                }
+                appendWAL(.restorePages(pages: refs))
+            }
+            DeletedPageVault.shared.setPendingUndoCleanup(true, forIDs: vaultEntryIDs)
+            refreshDeletedVaultEntries()
             finishPageMutation(
                 targetPageIndex: removedPages.first?.index ?? 0,
                 doc: doc,
@@ -860,6 +892,7 @@ final class PDFEditorViewModel: ObservableObject {
             doc.insert(page, at: insertAt)
             adjustPinnedAndReturnAfterMoving(from: to, to: insertAt)
             redoStack.append(.movePage(from: from, to: to))
+            appendWAL(.movePage(from: to, to: insertAt))
             finishPageMutation(
                 targetPageIndex: remappedIndex(oldCurrentIdx, movedFrom: to, to: insertAt),
                 doc: doc,
@@ -880,25 +913,37 @@ final class PDFEditorViewModel: ObservableObject {
         switch action {
         case .add(let ann, let idx):
             doc.page(at: idx)?.addAnnotation(ann)
+            if let payload = WALAnnotationPayload(annotation: ann) {
+                appendWAL(.addAnnotation(pageIndex: idx, payload: payload))
+            }
         case .remove(let ann, let idx):
             doc.page(at: idx)?.removeAnnotation(ann)
+            appendWAL(.removeAnnotation(pageIndex: idx, matcher: WALAnnotationMatcher(annotation: ann)))
         case .replace(let old, let new, let idx):
             if let page = doc.page(at: idx) {
                 page.removeAnnotation(old)
                 page.addAnnotation(new)
+                if let payload = WALAnnotationPayload(annotation: new) {
+                    appendWAL(.replaceAnnotation(pageIndex: idx, oldMatcher: WALAnnotationMatcher(annotation: old), newPayload: payload))
+                }
             }
-        case .move(let ann, _, let newBounds, _):
+        case .move(let ann, _, let newBounds, let idx):
             ann.bounds = newBounds
-        case .deletePages(let removedPages):
+            appendWAL(.moveAnnotation(pageIndex: idx, matcher: WALAnnotationMatcher(annotation: ann), newBounds: CodableRect(newBounds)))
+        case .deletePages(let removedPages, let vaultEntryIDs):
             prepareForPageMutation()
             let oldCurrentIdx = max(0, min(currentPage - 1, max(0, doc.pageCount - 1)))
             let deletedBefore = removedPages.filter { $0.index < oldCurrentIdx }.count
+            let deletedIndices = removedPages.map(\.index).filter { $0 >= 0 && $0 < doc.pageCount }.sorted()
             for item in removedPages.reversed() where item.index < doc.pageCount {
                 doc.removePage(at: item.index)
             }
             adjustPinnedAndReturnAfterDeleting(Set(removedPages.map(\.index)))
-            undoStack.append(.deletePages(removedPages))
+            undoStack.append(.deletePages(removedPages, vaultEntryIDs: vaultEntryIDs))
             if undoStack.count > 30 { undoStack.removeFirst() }
+            DeletedPageVault.shared.setPendingUndoCleanup(false, forIDs: vaultEntryIDs)
+            appendWAL(.deletePages(indices: deletedIndices, vaultEntryIDs: vaultEntryIDs))
+            refreshDeletedVaultEntries()
             finishPageMutation(
                 targetPageIndex: max(0, min(oldCurrentIdx - deletedBefore, doc.pageCount - 1)),
                 doc: doc,
@@ -919,6 +964,7 @@ final class PDFEditorViewModel: ObservableObject {
             adjustPinnedAndReturnAfterMoving(from: from, to: insertAt)
             undoStack.append(.movePage(from: from, to: to))
             if undoStack.count > 30 { undoStack.removeFirst() }
+            appendWAL(.movePage(from: from, to: insertAt))
             finishPageMutation(
                 targetPageIndex: remappedIndex(oldCurrentIdx, movedFrom: from, to: insertAt),
                 doc: doc,
@@ -988,9 +1034,18 @@ final class PDFEditorViewModel: ObservableObject {
         isSaving = true
         hasPendingSave = false
 
+        let walSnapshotSeq = WALManager.shared.currentSeq(for: url)
+        let expectedPages = doc.pageCount
         let ok = await SafePDFWriter.shared.write(document: doc, to: url)
         isSaving = false
         if ok {
+            diskPageCount = expectedPages
+            let newSig = FileSignature.capture(url: url, pageCount: expectedPages)
+            WALManager.shared.checkpoint(for: url, upToSeq: walSnapshotSeq, newFileSignature: newSig)
+            if !WALManager.shared.hasPendingEntries(for: url) {
+                DeletedPageVault.shared.purgePendingUndoCleanup(for: url)
+                refreshDeletedVaultEntries()
+            }
             if !hasPendingSave {
                 hasUnsavedChanges = false
             }
@@ -1002,6 +1057,9 @@ final class PDFEditorViewModel: ObservableObject {
                 guard !Task.isCancelled else { return }
                 await MainActor.run { self.savedRecently = false }
             }
+        } else {
+            hasUnsavedChanges = true
+            showQuickJumpToast("⚠️ Belge kaydedilemedi; işlemleriniz işlem günlüğünde güvende")
         }
 
         if hasPendingSave {
@@ -1013,23 +1071,44 @@ final class PDFEditorViewModel: ObservableObject {
     /// Çıkış anında UI donmasını engellemek için arka planda hızlı ve güvenli atomik kayıt başlatır
     func flushSaveOnExit() {
         saveTask?.cancel()
+        if let apv = pdfView as? AnnotatablePDFView {
+            apv.dismissActiveTextBox(commit: true)
+        }
         guard hasUnsavedChanges, let url = fileURL, let doc = pdfView?.document else {
             hasUnsavedChanges = false
             return
         }
+        let walSnapshotSeq = WALManager.shared.currentSeq(for: url)
         hasUnsavedChanges = false
-        AppState.shared.saveDocumentInBackground(doc: doc, url: url)
+        AppState.shared.saveDocumentInBackground(
+            doc: doc,
+            url: url,
+            walSnapshotSeq: walSnapshotSeq,
+            pageCount: doc.pageCount
+        )
     }
 
     /// Gerekirse senkron atomik kayıt (sadece değişiklik varsa)
     func flushSaveSync() {
         saveTask?.cancel()
+        if let apv = pdfView as? AnnotatablePDFView {
+            apv.dismissActiveTextBox(commit: true)
+        }
         guard hasUnsavedChanges, let url = fileURL, let doc = pdfView?.document else {
             hasUnsavedChanges = false
             return
         }
+        let walSnapshotSeq = WALManager.shared.currentSeq(for: url)
+        let pageCountSnap = doc.pageCount
         let ok = SafePDFWriter.shared.writeSync(document: doc, to: url)
         if ok {
+            diskPageCount = pageCountSnap
+            let newSig = FileSignature.capture(url: url, pageCount: pageCountSnap)
+            WALManager.shared.checkpointSync(for: url, upToSeq: walSnapshotSeq, newFileSignature: newSig)
+            if !WALManager.shared.hasPendingEntries(for: url) {
+                DeletedPageVault.shared.purgePendingUndoCleanup(for: url)
+                refreshDeletedVaultEntries()
+            }
             hasUnsavedChanges = false
         }
     }

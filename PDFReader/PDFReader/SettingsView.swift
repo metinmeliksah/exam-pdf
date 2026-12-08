@@ -56,8 +56,13 @@ struct SettingsView: View {
     @State private var selectedTab: SettingsTab = AppState.shared.selectedSettingsTab
     @State private var showClearPagesAlert = false
     @State private var showClearRecentAlert = false
+    @State private var showClearVaultAlert = false
     @State private var bannerText: String? = nil
     @State private var stylusTestClearTrigger = 0
+    @State private var vaultCount: Int = 0
+    @State private var vaultBytes: Int64 = 0
+    @State private var walCount: Int = 0
+    @State private var walBytes: Int64 = 0
 
     var body: some View {
         HStack(spacing: 0) {
@@ -150,8 +155,25 @@ struct SettingsView: View {
         } message: {
             Text("Başlangıç ekranındaki ve Dosya menüsündeki son açılan belgeler listesi temizlenecektir. Bilgisayarınızdaki orijinal dosyalar etkilenmez.")
         }
+        .alert("Silinen Sayfalar Kasasını Temizle", isPresented: $showClearVaultAlert) {
+            Button("Vazgeç", role: .cancel) {}
+            Button("Kasayı Temizle", role: .destructive) {
+                DeletedPageVault.shared.clearAll()
+                refreshProtectionStats()
+                showToast("Silinen Sayfalar Kasası temizlendi.")
+            }
+        } message: {
+            Text("Kasada saklanan tüm silinmiş sayfalar kalıcı olarak silinecektir. Açık veya kayıtlı PDF dosyalarınız etkilenmez.")
+        }
         .onAppear {
             selectedTab = AppState.shared.selectedSettingsTab
+            refreshProtectionStats()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .deletedPageVaultDidChange)) { _ in
+            refreshProtectionStats()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .walStateDidChange)) { _ in
+            refreshProtectionStats()
         }
         .onChange(of: AppState.shared.selectedSettingsTab) { newTab in
             selectedTab = newTab
@@ -1052,6 +1074,66 @@ struct SettingsView: View {
                 }
             }
 
+            // Veri Koruma & Depolama (Yedeksiz Atomik Motor)
+            VStack(alignment: .leading, spacing: 8) {
+                SettingsSectionHeader(title: "Veri Koruma & Depolama (Yedeksiz Atomik Motor)")
+
+                SettingsCard {
+                    VStack(spacing: 12) {
+                        SettingsRow(
+                            title: "Atomik Kayıt + İşlem Günlüğü (WAL)",
+                            subtitle: "Dosyalarınızın yanında .pdf.bak kopyası oluşturulmaz. Kayıtlar F_FULLFSYNC + PDF doğrulama + atomik değişim ile yapılır; kaydedilmemiş işlemleriniz çökme korumalı işlem günlüğünde saklanır.",
+                            icon: "checkmark.shield.fill",
+                            iconColor: .green
+                        ) {
+                            Text(walCount == 0 ? "Temiz (0 KB)" : "\(walCount) dosya • \(formatBytes(walBytes))")
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .foregroundStyle(walCount == 0 ? Color.secondary : Color.orange)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(
+                                    Capsule().fill((walCount == 0 ? Color.primary : Color.orange).opacity(0.08))
+                                )
+                        }
+
+                        Divider()
+
+                        SettingsRow(
+                            title: "Silinen Sayfalar Kasası Kotası",
+                            subtitle: "Yalnızca silinen sayfalar tek sayfa olarak saklanır (\(formatBytes(vaultBytes)) / \(settings.pageVaultQuotaMB) MB • \(vaultCount) sayfa). 30 günden eski veya kotayı aşan en eski kayıtlar otomatik temizlenir.",
+                            icon: "tray.and.arrow.up.fill",
+                            iconColor: .blue
+                        ) {
+                            Picker("", selection: $settings.pageVaultQuotaMB) {
+                                Text("50 MB").tag(50)
+                                Text("100 MB").tag(100)
+                                Text("250 MB").tag(250)
+                            }
+                            .labelsHidden()
+                            .frame(width: 96)
+                        }
+
+                        Divider()
+
+                        SettingsRow(
+                            title: "Silinen Sayfalar Kasasını Temizle",
+                            subtitle: "Kasa içindeki tüm tek sayfalık kurtarma arşivlerini hemen boşaltır.",
+                            icon: "externaldrive.badge.minus",
+                            iconColor: .red
+                        ) {
+                            Button(role: .destructive) {
+                                showClearVaultAlert = true
+                            } label: {
+                                Text("Kasayı Temizle…")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(vaultCount == 0)
+                        }
+                    }
+                }
+            }
+
             // Veri Temizleme İşlemleri
             VStack(alignment: .leading, spacing: 8) {
                 SettingsSectionHeader(title: "Veri Yönetimi & Sıfırlama")
@@ -1185,7 +1267,7 @@ struct SettingsView: View {
                     Text("ExamPDF")
                         .font(.system(size: 16, weight: .bold))
 
-                    let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
+                    let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
                     Text("Sürüm \(appVersion) (macOS Native)")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
@@ -1220,6 +1302,11 @@ struct SettingsView: View {
                         icon: "arrow.uturn.backward.circle",
                         title: "Geri Al / Yeniden Yap",
                         desc: "Yapılan her mürekkep çizimi adım adım geri alınabilir."
+                    )
+                    featureBullet(
+                        icon: "checkmark.shield",
+                        title: "Atomik Kayıt, Çökme Koruması (WAL) & Sayfa Kasası",
+                        desc: "Dosyaların yanında .bak yedeği üretmeden F_FULLFSYNC, katı PDF doğrulama, işlem günlüğü (WAL) ve tek sayfalık kotalı kurtarma kasası ile çalışır."
                     )
                     featureBullet(
                         icon: "lock.shield",
@@ -1296,6 +1383,23 @@ struct SettingsView: View {
             }
             .layoutPriority(1)
         }
+    }
+
+    private func refreshProtectionStats() {
+        let vaultStats = DeletedPageVault.shared.stats()
+        let walStats = WALManager.shared.stats()
+        self.vaultCount = vaultStats.entryCount
+        self.vaultBytes = vaultStats.totalBytes
+        self.walCount = walStats.journalCount
+        self.walBytes = walStats.totalBytes
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        if bytes <= 0 { return "0 KB" }
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useMB, .useKB]
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: bytes)
     }
 
     private func showToast(_ text: String) {

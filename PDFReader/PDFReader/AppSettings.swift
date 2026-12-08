@@ -371,6 +371,7 @@ final class AppSettings: ObservableObject {
         static let recentFiles           = "recentFiles"            // JSON encoded [RecentFileItem]
         static let displayMode           = "appDisplayMode"         // Int
         static let autoSaveEnabled       = "autoSaveEnabled"        // Bool
+        static let pageVaultQuotaMB      = "pageVaultQuotaMB"       // Int (MB)
         static let eraserRadius          = "appEraserRadius"        // Double
         static let pinnedPages           = "PDFReader_PinnedPages"  // [String: Int] (canonical path -> 0-based page index)
         static let pinnedViewportStates  = "PDFReader_PinnedViewportStates" // [String: Data] (canonical path -> ViewportState)
@@ -405,6 +406,14 @@ final class AppSettings: ObservableObject {
     @Published var autoSaveEnabled: Bool {
         didSet {
             defaults.set(autoSaveEnabled, forKey: Keys.autoSaveEnabled)
+        }
+    }
+
+    // MARK: - 3b. Silinen Sayfalar Kasası Kotası (MB)
+    @Published var pageVaultQuotaMB: Int {
+        didSet {
+            defaults.set(pageVaultQuotaMB, forKey: Keys.pageVaultQuotaMB)
+            DeletedPageVault.shared.updateMaxQuotaMB(pageVaultQuotaMB)
         }
     }
 
@@ -573,6 +582,9 @@ final class AppSettings: ObservableObject {
         } else {
             self.autoSaveEnabled = defaults.bool(forKey: Keys.autoSaveEnabled)
         }
+
+        let savedQuota = defaults.integer(forKey: Keys.pageVaultQuotaMB)
+        self.pageVaultQuotaMB = savedQuota > 0 ? savedQuota : 100
 
         let savedEraser = defaults.double(forKey: Keys.eraserRadius)
         self.eraserRadius = savedEraser > 0 ? CGFloat(savedEraser) : 20

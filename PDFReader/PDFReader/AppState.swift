@@ -361,6 +361,8 @@ final class AppState: ObservableObject {
         }
         
         try FileManager.default.moveItem(at: cleanOld, to: cleanNew)
+        WALManager.shared.migrateJournal(from: cleanOld, to: cleanNew)
+        DeletedPageVault.shared.migrateEntries(from: cleanOld, to: cleanNew)
         renameRecentURL(from: cleanOld, to: cleanNew)
         return cleanNew
     }
@@ -449,10 +451,19 @@ final class AppState: ObservableObject {
     }
 
     /// UI'ı bloke etmeden arka planda güvenle atomik PDF kaydı yapar
-    func saveDocumentInBackground(doc: PDFDocument, url: URL) {
+    func saveDocumentInBackground(doc: PDFDocument, url: URL, walSnapshotSeq: Int64 = 0, pageCount: Int? = nil) {
         let clean = url.standardizedFileURL
+        let expectedPages = pageCount ?? doc.pageCount
         let task = Task {
-            return await SafePDFWriter.shared.write(document: doc, to: clean)
+            let ok = await SafePDFWriter.shared.write(document: doc, to: clean)
+            if ok {
+                let sig = FileSignature.capture(url: clean, pageCount: expectedPages)
+                WALManager.shared.checkpoint(for: clean, upToSeq: walSnapshotSeq, newFileSignature: sig)
+                if !WALManager.shared.hasPendingEntries(for: clean) {
+                    DeletedPageVault.shared.purgePendingUndoCleanup(for: clean)
+                }
+            }
+            return ok
         }
         activeSaveTasks[clean] = task
         Task {
@@ -468,6 +479,8 @@ final class AppState: ObservableObject {
     /// Uygulama kapanırken arkadaki kayıtların diske tam yazılmasını bekler
     func waitForPendingSaves(timeout: TimeInterval = 5.0) {
         SafePDFWriter.shared.waitForPendingWrites(timeout: timeout)
+        WALManager.shared.waitForPendingWrites()
+        DeletedPageVault.shared.waitForPendingOperations()
     }
 }
 

@@ -30,6 +30,7 @@ enum DrawingStrokeHelper {
 
 // MARK: - Custom Drawing Annotation
 class DrawingAnnotation: PDFAnnotation {
+    var walID: String = UUID().uuidString
     var rawPoints: [CGPoint] = []        // in page coordinates (backward compatible / first stroke)
     var allStrokes: [[CGPoint]] = []     // all strokes in page coordinates (highlighter merges multiple strokes)
     var rawPressures: [CGFloat] = []     // pressure factors for each point
@@ -67,6 +68,7 @@ class DrawingAnnotation: PDFAnnotation {
 
     func clone() -> DrawingAnnotation {
         let copy = DrawingAnnotation(bounds: bounds, forType: .ink, withProperties: nil)
+        copy.walID = self.walID
         copy.rawPoints = self.rawPoints
         copy.allStrokes = self.allStrokes
         copy.rawPressures = self.rawPressures
@@ -292,6 +294,7 @@ func resolveFont(name: String, size: CGFloat) -> NSFont {
 
 // MARK: - Custom Text Annotation
 class CustomTextAnnotation: PDFAnnotation {
+    var walID: String = UUID().uuidString
     var rawText: String = ""
     var textFont: NSFont = NSFont.systemFont(ofSize: 14)
     var textColor: NSColor = .black
@@ -855,6 +858,7 @@ final class LiveTextBoxView: NSView, NSTextFieldDelegate {
                         originalPdfText: customAnn.originalPdfText,
                         originalBounds: customAnn.originalBounds
                     )
+                    oldAnnCopy.walID = customAnn.walID
                     customAnn.rawText = textField.stringValue
                     customAnn.contents = textField.stringValue
                     customAnn.textFont = textFont
@@ -867,13 +871,22 @@ final class LiveTextBoxView: NSView, NSTextFieldDelegate {
                         vm.recordReplace(old: oldAnnCopy, new: customAnn, pageIndex: pageIndex)
                     }
                 } else {
+                    let oldMatcher = WALAnnotationMatcher(annotation: ann)
                     ann.contents = textField.stringValue
                     ann.bounds = pageBounds
                     ann.font = textFont
                     ann.fontColor = textColor
                     ann.shouldDisplay = true
-                    if boundsChanged {
-                        vm.recordMove(annotation: ann, oldBounds: initialPageBounds, newBounds: pageBounds, pageIndex: pageIndex)
+                    if boundsChanged || textChanged || (textField.stringValue != initialText) {
+                        vm.recordFreeTextUpdate(
+                            oldMatcher: oldMatcher,
+                            annotation: ann,
+                            oldBounds: initialPageBounds,
+                            newBounds: pageBounds,
+                            boundsChanged: boundsChanged,
+                            textChanged: textChanged || (textField.stringValue != initialText),
+                            pageIndex: pageIndex
+                        )
                     }
                 }
             }
@@ -1288,7 +1301,13 @@ struct PDFViewWrapper: NSViewRepresentable {
         pdfView.backgroundColor = NSColor(white: 0.14, alpha: 1)
         pdfView.enableDataDetectors = false
 
+        var recoveredOps = 0
         if let url = fileURL, let doc = PDFAutoRecovery.loadOrRepair(from: url) {
+            SafePDFWriter.shared.cleanupOrphanTempFiles(near: url)
+            recoveredOps = WALManager.shared.replayPendingJournalIfValid(for: url, onto: doc)
+            if recoveredOps == 0 {
+                DeletedPageVault.shared.purgePendingUndoCleanup(for: url)
+            }
             pdfView.document = doc
             if let savedIdx = AppSettings.shared.lastPage(for: url),
                savedIdx > 0 && doc.pageCount > 0 {
@@ -1303,7 +1322,7 @@ struct PDFViewWrapper: NSViewRepresentable {
             }
         }
 
-        context.coordinator.attach(to: pdfView, viewModel: viewModel, fileURL: fileURL)
+        context.coordinator.attach(to: pdfView, viewModel: viewModel, fileURL: fileURL, recoveredOperations: recoveredOps)
 
         NotificationCenter.default.addObserver(
             context.coordinator,
@@ -1486,14 +1505,14 @@ struct PDFViewWrapper: NSViewRepresentable {
             return font
         }
 
-        func attach(to view: AnnotatablePDFView, viewModel: PDFEditorViewModel, fileURL: URL?) {
+        func attach(to view: AnnotatablePDFView, viewModel: PDFEditorViewModel, fileURL: URL?, recoveredOperations: Int = 0) {
             self.pdfView = view
             self.viewModel = viewModel
             self.fileURL = fileURL
             view.coordinator = self
             view.overlay.pdfView = view
             DispatchQueue.main.async {
-                viewModel.setup(pdfView: view, url: fileURL)
+                viewModel.setup(pdfView: view, url: fileURL, recoveredOperations: recoveredOperations)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak view] in
                 view?.performPendingScrollIfNeeded()
@@ -2090,6 +2109,7 @@ struct PDFViewWrapper: NSViewRepresentable {
                         for extra in existingHighlighters.dropFirst() {
                             primary.allStrokes.append(contentsOf: extra.effectiveStrokes)
                             page.removeAnnotation(extra)
+                            viewModel?.recordWALRemoveOnly(annotation: extra, pageIndex: pageIndex)
                         }
                     }
                     primary.allStrokes.append(points)

@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Platform-macOS%2013.0%2B-blue?logo=apple" alt="macOS" />
   <img src="https://img.shields.io/badge/Architecture-Universal%20(Apple%20Silicon%20%26%20Intel)-brightgreen" alt="Universal" />
   <img src="https://img.shields.io/badge/Swift-5.0%2B-orange?logo=swift" alt="Swift" />
-  <img src="https://img.shields.io/badge/Version-1.1.0-purple" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-1.2.0-purple" alt="Version" />
   <img src="https://img.shields.io/badge/License-MIT-lightgrey" alt="License" />
 </p>
 
@@ -75,9 +75,11 @@ Standart PDF okuyucularda cevap anahtarına bakmak için yüzlerce sayfa ileri-g
 - PDF içindeki mevcut metinleri orijinal yazı tipi ve rengiyle yerinde düzenleyebilme.
 - İstenilen noktaya tıklayarak yeni metin kutuları ve açıklamalar ekleyebilme.
 
-### 🛡️ 7. Kesintisiz & Atomik Güvenli Kayıt (Atomic Safe PDF Writer)
-- Sayfada yapılan tüm çizimler ve notlar UI'ı dondurmadan arka planda güvenle kaydedilir.
-- Olası elektrik kesintisi veya kapanmalarda orijinal PDF belgesinin bozulması imkansızdır.
+### 🛡️ 7. Atomik Güvenli Kayıt, Çökme Koruması (WAL) & Silinen Sayfa Kasası
+- **Yedek Dosyası Kirliliği Yok (`.pdf.bak` Kaldırıldı):** Klasörünüzde ikinci bir tam PDF kopyası oluşturulmaz; disk alanınız gereksiz yere iki katına çıkmaz.
+- **Güçlendirilmiş Atomik Yazım:** Tüm kayıtlar önce geçici dosyaya yazılıp `F_FULLFSYNC` ile diske indirilir, `%PDF-` / `%%EOF` ve zorunlu PDFKit sayfa bütünlüğü doğrulandıktan sonra atomik olarak değiştirilir.
+- **İşlem Günlüğü (Write-Ahead Log - WAL):** Her çizim, metin ve sayfa düzenlemesi anında kilobaytlık işlem günlüğüne yazılır; beklenmedik kapanış veya elektrik kesintisinde kaydedilmemiş işlemler bir sonraki açılışta otomatik kurtarılır.
+- **Kotalı Silinen Sayfa Kasası:** Sayfa silindiğinde tüm PDF yerine yalnızca silinen sayfa tek sayfa olarak saklanır; kota (varsayılan 100 MB) veya 30 gün dolduğunda en eski kayıtlar otomatik temizlenir.
 
 ### 🔒 8. Gizlilik & %100 Çevrimdışı Çalışma
 - Hiçbir veri veya belge internete aktarılmaz; telemetri veya izleyici içermez. Tamamen yerel çalışır.

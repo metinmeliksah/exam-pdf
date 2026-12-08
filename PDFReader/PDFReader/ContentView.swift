@@ -1450,6 +1450,7 @@ struct ThumbnailSidebarView: View {
     @State private var showDeleteConfirmation: Bool = false
     @State private var draggingPageIndex: Int? = nil
     @State private var dropTargetPageIndex: Int? = nil
+    @State private var showVaultSheet: Bool = false
 
     private var deleteAlertTitle: String {
         if pagesPendingDeletion.count == 1, let single = pagesPendingDeletion.first {
@@ -1460,9 +1461,9 @@ struct ThumbnailSidebarView: View {
 
     private var deleteAlertMessage: String {
         if pagesPendingDeletion.count == 1, let single = pagesPendingDeletion.first {
-            return "Sayfa \(single + 1) PDF belgesinden silinecektir. Gerekirse ⌘Z ile geri alabilirsiniz."
+            return "Sayfa \(single + 1) PDF belgesinden silinecektir. Gerekirse ⌘Z veya Silinen Sayfalar Kasası ile geri yükleyebilirsiniz."
         }
-        return "Seçilen \(pagesPendingDeletion.count) sayfa PDF belgesinden silinecektir. Gerekirse ⌘Z ile geri alabilirsiniz."
+        return "Seçilen \(pagesPendingDeletion.count) sayfa PDF belgesinden silinecektir. Gerekirse ⌘Z veya Silinen Sayfalar Kasası ile geri yükleyebilirsiniz."
     }
 
     var body: some View {
@@ -1738,8 +1739,44 @@ struct ThumbnailSidebarView: View {
                     }
                 }
             }
+
+            if !viewModel.deletedVaultEntries.isEmpty {
+                Divider()
+                Button {
+                    showVaultSheet = true
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "tray.and.arrow.up.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+
+                        Text("Silinen Sayfalar Kasası")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        Text("\(viewModel.deletedVaultEntries.count)")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.accentColor))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .background(Color(NSColor.controlBackgroundColor).opacity(0.65))
+                .help("Silinen sayfaları tek sayfa olarak buradan geri yükleyebilirsiniz")
+            }
         }
         .frame(width: 224)
+        .sheet(isPresented: $showVaultSheet) {
+            DeletedPageVaultSheet(viewModel: viewModel, isPresented: $showVaultSheet)
+        }
         .background(Color(NSColor.windowBackgroundColor))
         .onHover { _ in
             if NSEvent.pressedMouseButtons == 0 && (draggingPageIndex != nil || dropTargetPageIndex != nil) {
@@ -2673,5 +2710,180 @@ struct QuickJumpSetPageSheet: View {
             viewModel.goToPage(num - 1)
         }
         isPresented = false
+    }
+}
+
+// MARK: - Silinen Sayfalar Kasası Penceresi
+struct DeletedPageVaultSheet: View {
+    @ObservedObject var viewModel: PDFEditorViewModel
+    @Binding var isPresented: Bool
+
+    private static let byteFormatter: ByteCountFormatter = {
+        let f = ByteCountFormatter()
+        f.allowedUnits = [.useMB, .useKB]
+        f.countStyle = .file
+        return f
+    }()
+
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "tr_TR")
+        f.dateStyle = .short
+        f.timeStyle = .short
+        return f
+    }()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "tray.and.arrow.up.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(Color.accentColor)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Silinen Sayfalar Kasası")
+                        .font(.headline)
+                    Text("Yalnızca silinen sayfalar tek sayfa olarak saklanır; disk alanını şişirmez.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Button("Kapat") {
+                    isPresented = false
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+            .padding(16)
+
+            Divider()
+
+            if viewModel.deletedVaultEntries.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.secondary.opacity(0.6))
+                    Text("Bu belge için kasada silinmiş sayfa bulunmuyor")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 180)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(viewModel.deletedVaultEntries) { entry in
+                            DeletedPageVaultRow(
+                                entry: entry,
+                                sizeText: Self.byteFormatter.string(fromByteCount: entry.fileSize),
+                                dateText: Self.dateFormatter.string(from: entry.deletedAt),
+                                onRestore: {
+                                    viewModel.restorePageFromVault(entry)
+                                    if viewModel.deletedVaultEntries.isEmpty {
+                                        isPresented = false
+                                    }
+                                },
+                                onDelete: {
+                                    viewModel.permanentlyDeleteFromVault(entry)
+                                }
+                            )
+                        }
+                    }
+                    .padding(16)
+                }
+                .frame(maxHeight: 360)
+            }
+        }
+        .frame(width: 460)
+    }
+}
+
+private struct DeletedPageVaultRow: View {
+    let entry: DeletedPageVaultEntry
+    let sizeText: String
+    let dateText: String
+    let onRestore: () -> Void
+    let onDelete: () -> Void
+
+    @State private var thumbnail: NSImage? = nil
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color.primary.opacity(0.05))
+                    .frame(width: 46, height: 62)
+
+                if let thumb = thumbnail {
+                    Image(nsImage: thumb)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 44, height: 60)
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                } else {
+                    Image(systemName: "doc.richtext")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color.primary.opacity(0.1), lineWidth: 1)
+            )
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Eski Sayfa \(entry.originalPageIndex + 1)")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("\(dateText) • \(sizeText)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Button("Geri Yükle") {
+                onRestore()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+
+            Button(role: .destructive) {
+                onDelete()
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 11))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Kasadan kalıcı olarak sil")
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(NSColor.controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+        .onAppear {
+            loadThumbnailAsync()
+        }
+        .onChange(of: entry.id) { _ in
+            thumbnail = nil
+            loadThumbnailAsync()
+        }
+    }
+
+    private func loadThumbnailAsync() {
+        let entryID = entry.id
+        DispatchQueue.global(qos: .utility).async {
+            let img = DeletedPageVault.shared.loadThumbnail(entryID: entryID, size: CGSize(width: 96, height: 128))
+            DispatchQueue.main.async {
+                if self.entry.id == entryID {
+                    self.thumbnail = img
+                }
+            }
+        }
     }
 }
